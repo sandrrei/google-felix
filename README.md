@@ -2,7 +2,7 @@
 
 Halium 16 / Ubuntu Touch 24.04-2.x adaptation for the Google Pixel Fold (`felix`, Tensor G2 / GS201), on the Android 16 vendor.
 
-> **Status:** 🚧 work in progress — kernel build not tested yet, no flashable images.
+> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Fold/unfold display handling is not done yet. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
 
 Project notes, device analysis and progress log: [sandrrei/ubuntu-touch-pixel-fold](https://github.com/sandrrei/ubuntu-touch-pixel-fold).
 
@@ -31,7 +31,16 @@ felix-specific values:
 
 ```bash
 ./build.sh -b workdir
+./build/prepare-fake-ota.sh out/device_felix.tar.xz ota
+./build/system-image-from-ota.sh ota/ubuntu_command out
 ```
+
+## felix-specific changes
+
+- `kernel/felix-halium.config`: RNDIS USB gadget, needed by usb-moded and the initrd telnet.
+- `overlay/system/etc/usb-moded/90-device-specific-config.ini`: default to `developer_mode` (GKI has no `f_mtp`).
+- `overlay/system/etc/udev/rules.d/99-felix-touch.rules`: inner touch (`fst2`) rotation.
+- `overlay/system/etc/systemd/logind.conf.d/50-felix.conf`: power key and fold (lid) are left to the session.
 
 ## Support
 
@@ -41,4 +50,10 @@ This port is a personal, unpaid project built in my spare time on my own device.
 
 ## Credits
 
-UBports and the Pixel 9 port maintainers, whose kernel trees, patches and build tools this port relies on.
+UBports and the Pixel 9 port maintainers, whose kernel trees, patches and build tools this port relies on. The `overlay/`, `ramdisk-overlay/` and `ramdisk-recovery-overlay/` trees started as a copy of `google-zumapro` (Apache License 2.0, see [LICENSE](LICENSE)). They were adapted to felix:
+- second-stage module list from stock Android 16;
+- `bcmdhd4389`;
+- `14700000.ufs` recovery fstab;
+- felix USB gadget HAL override;
+- no `modem_ml_svc_sit`;
+- felix device info.

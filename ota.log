@@ -1,0 +1,45 @@
+[38;5;153mFile (ota/image-signing.tar.xz) already exists, skipping download.(B[m
+[38;5;153mFile (ota/image-master.tar.xz) already exists, skipping download.(B[m
+[38;5;153mFile (ota/ubuntu-touch-android9plus-rootfs-arm64.tar.gz) already exists, skipping download.(B[m
+[32mExtracting rootfs...(B[m
+[32mRepacking rootfs...(B[m
+/home/brotor/dev/google-felix
+[38;5;153mFile (ota/halium_halium_arm64.tar.xz) already exists, skipping download.(B[m
+system/
+system/etc/
+system/etc/system-image/
+system/etc/system-image/config.d/
+system/etc/system-image/config.d/00_default.ini
+system/etc/system-image/config.d/01_channel.ini
+system/etc/system-image/channel.ini
+/home/brotor/dev/google-felix
+System image: Starting image Upgrade pre
+System image: Starting image upgrader: Sat Nov 28 10:43:17 AM WET 2026
+System image: Processing the command file
+System image: Formating: system
+mke2fs 1.47.2 (1-Jan-2025)
+Discarding device blocks:       0/1152000               done                            
+Creating filesystem with 1152000 4k blocks and 288000 inodes
+Filesystem UUID: 47202a6b-88d3-428f-9490-13d8d7aa0da1
+Superblock backups stored on blocks: 
+	32768, 98304, 163840, 229376, 294912, 819200, 884736
+
+Allocating group tables:  0/36     done                            
+Writing inode tables:  0/36     done                            
+Creating journal (16384 blocks): done
+Writing superblocks and filesystem accounting information:  0/36     done
+
+dumpe2fs 1.47.2 (1-Jan-2025)
+tune2fs 1.47.2 (1-Jan-2025)
+System image: Loading keyring: image-master.tar.xz
+System image: Loading keyring: image-signing.tar.xz
+System image: Applying update: rootfs.tar.xz
+cp: cannot stat 'partitions/*': No such file or directory
+System image: Applying update: halium_halium_arm64.tar.xz
+cp: cannot stat 'partitions/*': No such file or directory
+System image: Applying update: device_felix.tar.xz
+System image: Applying update: version.tar.xz
+cp: cannot stat 'partitions/*': No such file or directory
+losetup: /dev/loop24: detach failed: No such device or address
+System image: Can be removed: /home/brotor/dev/google-felix/ota/ubuntu_command /home/brotor/dev/google-felix/ota/image-master.tar.xz /home/brotor/dev/google-felix/ota/image-master.tar.xz.asc /home/brotor/dev/google-felix/ota/image-signing.tar.xz /home/brotor/dev/google-felix/ota/image-signing.tar.xz.asc /home/brotor/dev/google-felix/ota/rootfs.tar.xz.asc /home/brotor/dev/google-felix/ota/halium_halium_arm64.tar.xz.asc /home/brotor/dev/google-felix/ota/device_felix.tar.xz.asc /home/brotor/dev/google-felix/ota/version.tar.xz.asc
+System image: Done upgrading: Sat Nov 28 10:43:31 AM WET 2026
