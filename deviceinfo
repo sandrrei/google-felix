@@ -19,7 +19,7 @@ deviceinfo_kernel_clang_branch="main-kernel-build-2023"
 deviceinfo_kernel_clang_revision="r487747c"
 deviceinfo_kernel_image_name="Image.lz4"
 deviceinfo_kernel_image_target="Image.lz4"
-deviceinfo_kernel_defconfig="gki_defconfig private/devices/google/gs201/gs201_defconfig private/devices/google/felix/felix_defconfig halium.config"
+deviceinfo_kernel_defconfig="gki_defconfig private/devices/google/gs201/gs201_defconfig private/devices/google/felix/felix_defconfig halium.config ../../kernel/felix-halium.config"
 deviceinfo_kernel_localversion="-android14-11"
 deviceinfo_kernel_kconfig_ext_files="private/devices/google/gs201/Kconfig.ext.gs201 private/devices/google/felix/Kconfig.ext.felix"
 # BCMDHD picks the Wi-Fi chip: felix is bcm4389
