@@ -1,0 +1,5 @@
+# The recovery resizes system_a by itself, removing the partitions unused by UT
+# to free space in super. Names need the slot suffix or lpremove skips them.
+ro.systemimage.system_partition_size=4500
+ro.systemimage.remove_dynparts=system_ext_a,system_ext_b,product_a,product_b,system_b,vendor_b,odm_b
+ro.minui.pixel_format=ABGR_8888

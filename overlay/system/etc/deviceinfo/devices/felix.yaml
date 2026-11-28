@@ -1,0 +1,20 @@
+felix:
+  Name: felix
+  PrettyName: Google Pixel Fold
+  Vendor: Google
+  DeviceType: phone
+  # Cover 1080x2092 (~408 ppi), inner 2208x1840 (~380 ppi). To be tuned on device.
+  GridUnit: 20
+  SupportedOrientations:
+    - Portrait
+    - InvertedPortrait
+    - Landscape
+    - InvertedLandscape
+  PrimaryOrientation: Portrait
+  OfonoPlugin: binder
+  RepowerdScriptPerfBoostLowPower:
+    - /usr/libexec/repowerd/suspend
+  RepowerdScriptPerfBoostInteractive:
+    - /usr/libexec/repowerd/interactive
+  RepowerdScriptPerfBoostSustained:
+    - /usr/libexec/repowerd/sustained

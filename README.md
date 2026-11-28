@@ -33,6 +33,12 @@ felix-specific values:
 ./build.sh -b workdir
 ```
 
+## Support
+
+This port is a personal, unpaid project built in my spare time on my own device. If it is useful to you, you can support the work:
+
+[![Donate using Liberapay](https://liberapay.com/assets/widgets/donate.svg)](https://liberapay.com/sandrrei/donate)
+
 ## Credits
 
 UBports and the Pixel 9 port maintainers, whose kernel trees, patches and build tools this port relies on.
