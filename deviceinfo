@@ -1,0 +1,65 @@
+# Google Pixel Fold (felix) — Tensor G2 / GS201
+# Based on UBports' Pixel 9 port (community-ports/android16/google-pixel-9/google-zumapro)
+deviceinfo_name="Google Pixel Fold"
+deviceinfo_manufacturer="Google"
+deviceinfo_codename="felix"
+deviceinfo_arch="aarch64"
+
+deviceinfo_kernel_source="https://gitlab.com/ubports/porting/community-ports/android12/generic/kernel-android-common.git"
+deviceinfo_kernel_source_branch="android14-6.1-halium"
+# UBports' gs-6.1 monorepos already contain google/gs201 and google/felix
+deviceinfo_kernel_extra_repos="
+private/devices=https://gitlab.com/ubports/porting/community-ports/android16/google-pixel-9/kernel-google-gs-6.1-devices.git#halium-16.0
+private/google-modules=https://gitlab.com/ubports/porting/community-ports/android16/google-pixel-9/kernel-google-gs-6.1-google-modules.git#halium-16.0
+"
+
+deviceinfo_kernel_clang_compile="true"
+deviceinfo_kernel_llvm_compile="true"
+deviceinfo_kernel_clang_branch="main-kernel-build-2023"
+deviceinfo_kernel_clang_revision="r487747c"
+deviceinfo_kernel_image_name="Image.lz4"
+deviceinfo_kernel_image_target="Image.lz4"
+deviceinfo_kernel_defconfig="gki_defconfig private/devices/google/gs201/gs201_defconfig private/devices/google/felix/felix_defconfig halium.config"
+deviceinfo_kernel_localversion="-android14-11"
+deviceinfo_kernel_kconfig_ext_files="private/devices/google/gs201/Kconfig.ext.gs201 private/devices/google/felix/Kconfig.ext.felix"
+# BCMDHD picks the Wi-Fi chip: felix is bcm4389
+deviceinfo_kernel_env="KCONFIG_EXT_MODULES_PREFIX=../ KCONFIG_SOC_GS_PREFIX=../private/google-modules/soc/gs/ BCMDHD=4389 KCFLAGS=-D__ANDROID_COMMON_KERNEL__"
+deviceinfo_kernel_dtstree="private/devices/google/gs201/dts private/devices/google/felix/dts"
+deviceinfo_kernel_dtc_include="private/google-modules/soc/gs/include/dtc"
+# earlycon/UART address from the stock felix vendor_boot cmdline
+deviceinfo_kernel_vendor_cmdline="lsm=landlock,lockdown,yama,loadpin,safesetid,integrity,apparmor,selinux console=tty0 earlycon=exynos4210,0x10A00000 console=ttySAC0,115200 androidboot.console=ttySAC0 printk.devkmsg=on cgroup.memory=nokmem rcupdate.rcu_expedited=1 rcu_nocbs=all rcutree.enable_rcu_lazy swiotlb=noforce disable_dma32=on at24.write_timeout=100 log_buf_len=1024K exynos_drm.load_sequential=1 panel-samsung-ana6707-f10.load_sequential=1 s2mpg12-regulator.load_sequential=1 bootconfig systempart=/dev/mapper/system kvm-arm.mode=nvhe"
+
+# gs201_base ext_modules + felix ext_modules (private/devices/google/{gs201,felix}/BUILD.bazel)
+deviceinfo_kernel_external_modules="private/google-modules/soc/gs private/google-modules/trusty private/google-modules/bms/misc private/google-modules/aoc/alsa private/google-modules/display/samsung private/google-modules/touch/common private/google-modules/video/gchips private/google-modules/amplifiers/audiometrics private/google-modules/aoc private/google-modules/aoc/usb private/google-modules/bms private/google-modules/display/common/gs_drm private/google-modules/display/common/gs_panel private/google-modules/edgetpu/janeiro/drivers/edgetpu private/google-modules/fingerprint/goodix/fps_touch_handler private/google-modules/gpu/mali_kbase private/google-modules/gpu/mali_pixel private/google-modules/gxp/gs201 private/google-modules/lwis private/google-modules/misc/sscoredump private/google-modules/power/mitigation private/google-modules/power/reset private/devices/google/felix/display private/devices/google/felix/touch/fst2 private/devices/google/felix/touch/ftm5 private/google-modules/amplifiers/cs35l41 private/google-modules/amplifiers/cs40l26 private/google-modules/amplifiers/snd_soc_wm_adsp private/google-modules/bluetooth/broadcom private/google-modules/fingerprint/fpc private/google-modules/gps/broadcom/bcm47765 private/google-modules/nfc private/google-modules/radio/samsung/s5300 private/google-modules/sensors/hall_sensor private/google-modules/uwb/qorvo/dw3000/kernel private/google-modules/wlan/bcm4389"
+
+deviceinfo_ramdisk_compression="lz4"
+deviceinfo_flash_pagesize="2048"
+deviceinfo_flash_offset_base="0x0"
+deviceinfo_flash_offset_kernel="0x10008000"
+deviceinfo_flash_offset_ramdisk="0x11000000"
+deviceinfo_flash_offset_tags="0x10000100"
+deviceinfo_flash_offset_dtb="0x11f00000"
+deviceinfo_bootimg_qcdt="false"
+deviceinfo_bootimg_header_version="4"
+deviceinfo_bootimg_partition_size="$((64*$((2**20))))"
+deviceinfo_bootimg_os_version="16"
+deviceinfo_bootimg_os_patch_level="2026-05"
+deviceinfo_bootimg_has_init_boot_partition="true"
+
+# GS201_DTBS / FELIX_DTBOS (private/devices/google/{gs201,felix}/constants.bzl)
+deviceinfo_dtb="gs201-a0.dtb gs201-b0.dtb gs201-b0_v2-ipop.dtb"
+deviceinfo_dtbo="gs201-felix-dev1_0.dtbo gs201-felix-proto1_0.dtbo gs201-felix-proto1_0_testDDR.dtbo gs201-felix-proto1_1.dtbo gs201-felix-proto1_1_testDDR.dtbo gs201-felix-evt1_0.dtbo gs201-felix-evt1_0-wingboard.dtbo gs201-felix-evt1_0-doe.dtbo gs201-felix-dvt1_0.dtbo gs201-felix-pvt1_0.dtbo gs201-felix-mp.dtbo"
+deviceinfo_dtbo_flags="--page_size=4096 --id=/:board_id --rev=/:board_rev"
+
+deviceinfo_bootimg_has_vendor_kernel_boot_partition="true"
+# Load order taken from the stock Android 16 vendor_kernel_boot (fips140.ko removed)
+deviceinfo_vendor_kernel_boot_modules="vendor_kernel_boot.modules"
+deviceinfo_vendor_bootconfig_path="bootconfig"
+
+deviceinfo_rootfs_image_sector_size="4096"
+deviceinfo_system_partition_size="4500M"
+
+deviceinfo_halium_version="16"
+deviceinfo_ubuntu_touch_release="24.04-2.x"
+deviceinfo_use_unified_recovery="true"
+deviceinfo_unified_recovery_ui_density="xxhdpi"
