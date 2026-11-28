@@ -4,3 +4,6 @@ QTMIR_FOLDABLE_PANELS=1
 # felix: the inner panel scans out in portrait, the accelerometer reference is
 # the landscape-held device: rotate the readings for the inner panel
 QTMIR_INNER_SENSOR_ROTATION=270
+# felix: the cover panel faces away from the accelerometer's reference, so
+# left and right are swapped for it
+QTMIR_COVER_SENSOR_MIRROR=1

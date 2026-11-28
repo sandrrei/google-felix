@@ -43,7 +43,7 @@ felix-specific values:
 - `overlay/system/etc/systemd/logind.conf.d/50-felix.conf`: power key and fold (lid) are left to the session.
 - Two built-in panels, one at a time:
   - `overlay/system/usr/lib/aarch64-linux-gnu/libqt5mir1server.so.1`: qtmir (`ubports/24.04-2.x`, commit `59ab057`) with [`0001-felix-foldable-panels.patch` and `0002-native-orientation.patch`](https://github.com/sandrrei/ubuntu-touch-pixel-fold/tree/main/tools/qtmir-build/patches). With `QTMIR_FOLDABLE_PANELS=1`, only the panel picked by the Hall sensor is used, so Lomiri sees one screen and runs the normal phone/tablet shell with the on-screen keyboard. **Temporary:** a qtmir package upgrade overwrites it; it will move to a proper package.
-  - `overlay/system/etc/environment`: `QTMIR_FOLDABLE_PANELS=1`, and `QTMIR_INNER_SENSOR_ROTATION=270` (the inner panel scans out in portrait while the accelerometer reference is the landscape-held device; needs `0002-native-orientation.patch`).
+  - `overlay/system/etc/environment`: `QTMIR_FOLDABLE_PANELS=1`, `QTMIR_INNER_SENSOR_ROTATION=270` (the inner panel scans out in portrait while the accelerometer reference is the landscape-held device) and `QTMIR_COVER_SENSOR_MIRROR=1` (the cover faces away from that reference, so left and right are swapped). Both need `0002-native-orientation.patch`.
   - `overlay/system/etc/udev/rules.d/99-felix-hall.rules`: keeps the Hall sensor enabled, so the `hall effect sensor` input device (`SW_LID`) exists for qtmir.
   - `overlay/system/etc/default/lsc-wrapper.d/60-felix.conf`: `MIR_SERVER_DISPLAY_CONFIG=sidebyside` for the system compositor only, so the unused panel stays dark instead of cloning the active one.
 
