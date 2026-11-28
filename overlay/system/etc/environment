@@ -1,0 +1,3 @@
+PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"
+# felix: qtmir shows one built-in panel at a time, chosen by the Hall sensor
+QTMIR_FOLDABLE_PANELS=1

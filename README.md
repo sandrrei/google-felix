@@ -2,7 +2,7 @@
 
 Halium 16 / Ubuntu Touch 24.04-2.x adaptation for the Google Pixel Fold (`felix`, Tensor G2 / GS201), on the Android 16 vendor.
 
-> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Fold/unfold display handling is not done yet. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
+> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Lomiri uses one panel at a time (inner when open, cover when closed, chosen at session start); live switching on fold/unfold is not done yet. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
 
 Project notes, device analysis and progress log: [sandrrei/ubuntu-touch-pixel-fold](https://github.com/sandrrei/ubuntu-touch-pixel-fold).
 
@@ -41,6 +41,17 @@ felix-specific values:
 - `overlay/system/etc/usb-moded/90-device-specific-config.ini`: default to `developer_mode` (GKI has no `f_mtp`).
 - `overlay/system/etc/udev/rules.d/99-felix-touch.rules`: inner touch (`fst2`) rotation.
 - `overlay/system/etc/systemd/logind.conf.d/50-felix.conf`: power key and fold (lid) are left to the session.
+- Two built-in panels, one at a time:
+  - `overlay/system/usr/lib/aarch64-linux-gnu/libqt5mir1server.so.1`: qtmir (`ubports/24.04-2.x`, commit `59ab057`) with [`0001-felix-foldable-panels.patch`](https://github.com/sandrrei/ubuntu-touch-pixel-fold/tree/main/tools/qtmir-build). With `QTMIR_FOLDABLE_PANELS=1`, only the panel picked by the Hall sensor is used, so Lomiri sees one screen and runs the normal phone/tablet shell with the on-screen keyboard. **Temporary:** a qtmir package upgrade overwrites it; it will move to a proper package.
+  - `overlay/system/etc/environment`: sets `QTMIR_FOLDABLE_PANELS=1`.
+  - `overlay/system/etc/default/lsc-wrapper.d/60-felix.conf`: `MIR_SERVER_DISPLAY_CONFIG=sidebyside` for the system compositor only, so the unused panel stays dark instead of cloning the active one.
+
+Known issue: if `lomiri-system-compositor` crashes, the Android `vendor.hwcomposer-3` service can be left in a bad state (still `running`), and every new compositor start then dies with signal 11. Restart it before lightdm:
+
+```bash
+sudo systemctl stop lightdm; sudo setprop ctl.restart vendor.hwcomposer-3; sleep 4
+sudo systemctl reset-failed lightdm; sudo systemctl start lightdm
+```
 
 ## Support
 
