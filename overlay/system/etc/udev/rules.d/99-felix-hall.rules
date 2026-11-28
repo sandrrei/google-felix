@@ -1,0 +1,5 @@
+# Pixel Fold Hall sensor (fold state).
+# The driver only reports a valid state, and only creates the
+# "hall effect sensor" input device (SW_LID), while "enable" is 1.
+# The session reads SW_LID through the android_input group.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="hall_sensor", ATTR{enable}="1"
