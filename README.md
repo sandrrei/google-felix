@@ -2,7 +2,7 @@
 
 Halium 16 / Ubuntu Touch 24.04-2.x adaptation for the Google Pixel Fold (`felix`, Tensor G2 / GS201), on the Android 16 vendor.
 
-> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Lomiri uses one panel at a time (inner when open, cover when closed, chosen at session start), upright on both; live switching on fold/unfold is not done yet. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
+> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Lomiri uses one panel at a time (inner when open, cover when closed) and switches live on fold/unfold, upright on both. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
 
 Project notes, device analysis and progress log: [sandrrei/ubuntu-touch-pixel-fold](https://github.com/sandrrei/ubuntu-touch-pixel-fold).
 
@@ -42,9 +42,10 @@ felix-specific values:
 - `overlay/system/etc/udev/rules.d/99-felix-touch.rules`: inner touch (`fst2`) rotation.
 - `overlay/system/etc/systemd/logind.conf.d/50-felix.conf`: power key and fold (lid) are left to the session.
 - Two built-in panels, one at a time:
-  - `overlay/system/usr/lib/aarch64-linux-gnu/libqt5mir1server.so.1`: qtmir (`ubports/24.04-2.x`, commit `59ab057`) with [`0001-felix-foldable-panels.patch` and `0002-native-orientation.patch`](https://github.com/sandrrei/ubuntu-touch-pixel-fold/tree/main/tools/qtmir-build/patches). With `QTMIR_FOLDABLE_PANELS=1`, only the panel picked by the Hall sensor is used, so Lomiri sees one screen and runs the normal phone/tablet shell with the on-screen keyboard. **Temporary:** a qtmir package upgrade overwrites it; it will move to a proper package.
+  - `overlay/system/usr/lib/aarch64-linux-gnu/libqt5mir1server.so.1`: qtmir (`ubports/24.04-2.x`, commit `59ab057`) with [patches 0001–0004](https://github.com/sandrrei/ubuntu-touch-pixel-fold/tree/main/tools/qtmir-build/patches): one panel at a time, orientation, live fold switching, logging of display configuration errors. With `QTMIR_FOLDABLE_PANELS=1`, only the panel picked by the Hall sensor is used, so Lomiri sees one screen and runs the normal phone/tablet shell with the on-screen keyboard. **Temporary:** a qtmir package upgrade overwrites it; it will move to a proper package.
   - `overlay/system/etc/environment`: `QTMIR_FOLDABLE_PANELS=1`, `QTMIR_INNER_SENSOR_ROTATION=270` (the inner panel scans out in portrait while the accelerometer reference is the landscape-held device) and `QTMIR_COVER_SENSOR_MIRROR=1` (the cover faces away from that reference, so left and right are swapped). Both need `0002-native-orientation.patch`.
-  - `overlay/system/etc/udev/rules.d/99-felix-hall.rules`: keeps the Hall sensor enabled, so the `hall effect sensor` input device (`SW_LID`) exists for qtmir.
+  - `overlay/system/etc/udev/rules.d/99-felix-hall.rules`: Hall sensor `enable=1` at boot, and write access for the session (group `android_input`) to the Hall `enable`, both panels' `bl_power`, panel1 `brightness` and the touchscreens' `inhibited`, used by qtmir to switch the unused panel off.
+  - `overlay/system/etc/environment` also sets `QTMIR_FOLD_ENABLE_PATH`, `QTMIR_*_PANEL_POWER`, `QTMIR_*_TOUCH_NAME`, `QTMIR_FOLD_SWITCH_COMMAND` (restart the keyboard after a switch) and `QTMIR_BRIGHTNESS_SOURCE` / `QTMIR_COVER_BRIGHTNESS` (repowerd only drives panel0).
   - `overlay/system/etc/default/lsc-wrapper.d/60-felix.conf`: `MIR_SERVER_DISPLAY_CONFIG=sidebyside` for the system compositor only, so the unused panel stays dark instead of cloning the active one.
 
 - `overlay/system/usr/lib/systemd/user/maliit-server.service.d/felix-restart.conf`: keep retrying the on-screen keyboard server when it starts before Lomiri (after a lightdm restart).

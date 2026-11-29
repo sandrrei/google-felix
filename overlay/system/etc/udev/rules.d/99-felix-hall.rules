@@ -11,6 +11,9 @@ ACTION=="add", SUBSYSTEM=="platform", KERNEL=="hall_sensor", ATTR{enable}="1", R
 # Let the session switch the unused panel off: QTMIR_INNER_PANEL_POWER /
 # QTMIR_COVER_PANEL_POWER (panel0 = inner, panel1 = cover).
 ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="panel[01]-backlight", RUN+="/bin/chgrp android_input /sys%p/bl_power", RUN+="/bin/chmod g+w /sys%p/bl_power"
+# repowerd only drives panel0; while folded the session copies its brightness
+# to the cover panel: QTMIR_BRIGHTNESS_SOURCE / QTMIR_COVER_BRIGHTNESS.
+ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="panel1-backlight", RUN+="/bin/chgrp android_input /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"
 #
 # Let the session stop the touchscreen of the unused panel:
 # QTMIR_INNER_TOUCH_NAME=fst2 / QTMIR_COVER_TOUCH_NAME=fts_ext.
