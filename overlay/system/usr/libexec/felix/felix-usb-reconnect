@@ -1,0 +1,38 @@
+#!/bin/sh
+# felix: apply the user's selected USB mode once the boot has settled.
+#
+# At boot usb-moded starts in the device default (developer_mode, RNDIS only,
+# PID 0004; see 90-device-specific-config.ini) before adbd is ready. The mode
+# the user selected (usb-moded "config", e.g. rndis_adb with Developer Mode
+# on) was only applied after replugging the cable. This applies it, so the
+# host enumerates the gadget again with adb (PID 0005). If the selected mode
+# has no adb (Developer Mode off), nothing is changed.
+#
+# Switch directly: going through charging_only stops the developer-mode
+# services and also closed the freshly started Lomiri session (lightdm then
+# failed in a loop).
+
+call_usb_moded() {
+    method="$1"; shift
+    gdbus call --system --dest com.meego.usb_moded --object-path /com/meego/usb_moded \
+        --method "com.meego.usb_moded.${method}" "$@" | sed -e "s/^('//" -e "s/',)$//"
+}
+
+# wait until usb-moded, adbd, the Android USB gadget HAL and the session are up
+while [ "$(cut -d. -f1 /proc/uptime)" -lt 40 ]; do sleep 1; done
+
+mode=$(call_usb_moded mode_request 2>/dev/null)
+config=$(call_usb_moded get_config 2>/dev/null)
+echo "felix-usb-reconnect: mode '$mode', selected '$config'"
+
+case "$config" in
+    *adb*)
+        if [ "$mode" != "$config" ]; then
+            call_usb_moded set_mode "$config" >/dev/null
+            echo "felix-usb-reconnect: applied '$config'"
+        fi
+        ;;
+    *)
+        echo "felix-usb-reconnect: selected mode has no adb, left alone"
+        ;;
+esac

@@ -1,0 +1,10 @@
+[Unit]
+Description=Felix soft USB reconnect after boot (adb and USB network without replugging)
+After=usb-moded.service adbd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/felix/felix-usb-reconnect
+
+[Install]
+WantedBy=multi-user.target
