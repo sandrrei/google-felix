@@ -1,0 +1,113 @@
+#!/usr/bin/python3
+# felix: tell the Android camera service whether the phone is folded.
+#
+# The Pixel Fold's front camera (camera id 1) is a logical camera: the HAL
+# uses the inner-screen camera ("FrontInner") in the NORMAL device state and
+# the cover-screen punch-hole camera when FOLDED. On Android, system_server
+# reports the fold state with ICameraService.notifyDeviceStateChange(). There
+# is no system_server here, so the HAL stayed NORMAL and the front camera was
+# black (covered) with the phone closed.
+#
+# This follows the Hall sensor (SW_LID on "hall effect sensor") and calls
+# notifyDeviceStateChange through `service call` inside the Android
+# container. Transaction 21 on this Android 16 build (19 notifySystemEvent,
+# 20 notifyDisplayConfigurationChange, 21 notifyDeviceStateChange).
+#
+# It also sets the camera orientation overrides read by qtubuntu-camera
+# (Android property aal.camera.orientations.<camera id>, used instead of the
+# HAL's sensor orientation). The HAL's angles (back 90, front 0) assume
+# Android's landscape-natural inner display; Ubuntu Touch uses the inner
+# panel in portrait, so with the phone open the preview was rotated by 90.
+import array, fcntl, glob, os, select, struct, subprocess, time
+
+TRANSACTION = "21"
+# camera id -> orientation in degrees, per fold state, found on the device.
+# These are in Qt convention (as qtubuntu-camera uses an override as is),
+# not Android's: the HAL's back 90 becomes 270 there.
+ORIENTATIONS = {
+    True:  {"0": "270", "1": "90"},   # folded: cover panel (Qt convention)
+    False: {"0": "180", "1": "90"},   # open: inner panel (Qt convention)
+}
+DEVICE_STATE_NORMAL, DEVICE_STATE_FOLDED = 0, 4
+EV_SW, SW_LID = 5, 0
+EVENT = struct.Struct("llHHi")  # struct input_event on 64-bit
+
+def android(*args):
+    return subprocess.run(["lxc-attach", "-n", "android", "--"] + list(args),
+                          capture_output=True, text=True, timeout=10)
+
+def wait_for_camera_service():
+    while True:
+        try:
+            r = android("/system/bin/service", "check", "media.camera")
+            if "not found" not in r.stdout and r.returncode == 0:
+                return
+        except Exception:
+            pass
+        time.sleep(2)
+
+def hall_device():
+    for p in glob.glob("/sys/class/input/event*/device/name"):
+        try:
+            if open(p).read().strip() == "hall effect sensor":
+                return "/dev/input/" + p.split("/")[4]
+        except OSError:
+            pass
+    return None
+
+def lid_closed(fd):
+    buf = array.array("B", [0] * 8)
+    # EVIOCGSW(len) = _IOC(_IOC_READ, 'E', 0x1b, len)
+    fcntl.ioctl(fd, 0x80000000 | (len(buf) << 16) | (0x45 << 8) | 0x1b, buf)
+    return bool(buf[0] & 1)
+
+def notify(closed, quiet=False):
+    for cam, deg in ORIENTATIONS[closed].items():
+        android("/system/bin/setprop", "aal.camera.orientations." + cam, deg)
+    state = DEVICE_STATE_FOLDED if closed else DEVICE_STATE_NORMAL
+    r = android("/system/bin/service", "call", "media.camera", TRANSACTION, "i64", str(state))
+    if not quiet:
+        print(f"felix-fold-camera: {'folded' if closed else 'open'} -> state {state}: {r.stdout.strip()}",
+              flush=True)
+
+def product_props():
+    # The front camera's software JPEG encoder reads the EXIF make and model
+    # from ro.product.product.*, which the halium container doesn't set (no
+    # product partition), so every still capture fails with CompressJpeg.
+    # Copy the vendor values; an ro property can only be set while unset.
+    for key in ("manufacturer", "model", "brand", "name", "device"):
+        cur = android("/system/bin/getprop", "ro.product.product." + key).stdout.strip()
+        val = android("/system/bin/getprop", "ro.product.vendor." + key).stdout.strip()
+        if not cur and val:
+            android("/system/bin/setprop", "ro.product.product." + key, val)
+
+
+def main():
+    wait_for_camera_service()
+    product_props()
+    while True:
+        path = hall_device()
+        if not path:
+            time.sleep(2)
+            continue
+        try:
+            with open(path, "rb", buffering=0) as f:
+                last = lid_closed(f)
+                notify(last)
+                while True:
+                    r, _, _ = select.select([f], [], [], 60)
+                    if r:
+                        f.read(EVENT.size * 64)  # drain; state is read below
+                        time.sleep(0.3)          # debounce, like qtmir
+                    closed = lid_closed(f)
+                    if closed != last:
+                        notify(closed)
+                        last = closed
+                    elif not r:
+                        # once a minute, in case the camera service
+                        # restarted and went back to NORMAL
+                        notify(closed, quiet=True)
+        except OSError:
+            time.sleep(2)
+
+main()

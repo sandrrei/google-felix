@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: report the fold state to the Android camera service
+After=lxc@android.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-fold-camera
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
