@@ -1,5 +1,17 @@
-# Pixel Fold Hall sensor (fold state).
+# Pixel Fold Hall sensor (fold state) and panel power, for the patched qtmir
+# (QTMIR_FOLDABLE_PANELS=1) running as the session user.
+#
 # The driver only reports a valid state, and only creates the
-# "hall effect sensor" input device (SW_LID), while "enable" is 1.
+# "hall effect sensor" input device (SW_LID), while "enable" is 1. Switch it on
+# at boot, and let the session switch it back on (the Android sensors HAL
+# switches it off): QTMIR_FOLD_ENABLE_PATH.
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="hall_sensor", ATTR{enable}="1", RUN+="/bin/chgrp android_input /sys%p/enable", RUN+="/bin/chmod g+w /sys%p/enable"
 # The session reads SW_LID through the android_input group.
-ACTION=="add", SUBSYSTEM=="platform", KERNEL=="hall_sensor", ATTR{enable}="1"
+#
+# Let the session switch the unused panel off: QTMIR_INNER_PANEL_POWER /
+# QTMIR_COVER_PANEL_POWER (panel0 = inner, panel1 = cover).
+ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="panel[01]-backlight", RUN+="/bin/chgrp android_input /sys%p/bl_power", RUN+="/bin/chmod g+w /sys%p/bl_power"
+#
+# Let the session stop the touchscreen of the unused panel:
+# QTMIR_INNER_TOUCH_NAME=fst2 / QTMIR_COVER_TOUCH_NAME=fts_ext.
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="input*", ATTR{name}=="fst2|fts_ext", RUN+="/bin/chgrp android_input /sys%p/inhibited", RUN+="/bin/chmod g+w /sys%p/inhibited"

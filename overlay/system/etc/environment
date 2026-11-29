@@ -7,3 +7,12 @@ QTMIR_INNER_SENSOR_ROTATION=270
 # felix: the cover panel faces away from the accelerometer's reference, so
 # left and right are swapped for it
 QTMIR_COVER_SENSOR_MIRROR=1
+# felix: switch the Hall sensor back on when the Android sensors HAL disables it
+QTMIR_FOLD_ENABLE_PATH=/sys/devices/platform/hall_sensor/enable
+# felix: switch the unused panel and its touchscreen off
+QTMIR_INNER_PANEL_POWER=/sys/class/backlight/panel0-backlight/bl_power
+QTMIR_COVER_PANEL_POWER=/sys/class/backlight/panel1-backlight/bl_power
+QTMIR_INNER_TOUCH_NAME=fst2
+QTMIR_COVER_TOUCH_NAME=fts_ext
+# felix: after a panel switch, restart the on-screen keyboard so it follows
+QTMIR_FOLD_SWITCH_COMMAND="systemctl --user restart maliit-server"
