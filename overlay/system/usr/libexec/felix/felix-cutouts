@@ -1,0 +1,70 @@
+#!/usr/bin/python3
+# felix: per-panel display cutouts for Lomiri.
+#
+# libdeviceinfo has one set of DisplayCutouts* keys per device, but the Pixel
+# Fold has two panels with different widths, corners and cameras. This writes
+# a copy of /etc/deviceinfo/devices/felix.yaml with the active panel's cutouts
+# to /run/felix-deviceinfo (Lomiri reads it via DEVICEINFO_DEVICE_PATH) and,
+# with --reload, asks Lomiri to re-read it over D-Bus.
+#
+# Usage: felix-cutouts [auto|inner|cover] [--reload]
+import array, fcntl, glob, os, subprocess, sys
+
+SRC = "/etc/deviceinfo/devices/felix.yaml"
+DST_DIR = "/run/felix-deviceinfo"
+DST = os.path.join(DST_DIR, "felix.yaml")
+
+# "x y w h" rectangles in physical pixels, comma separated (format expected by
+# Lomiri's DisplayCutoutsModel; this libdeviceinfo cannot read YAML lists).
+CUTOUTS = {
+    # cover 1080x2092: rounded corners + centred punch-hole camera
+    "cover": ("0 0 64 60,495 0 90 60,1016 0 64 60",
+              "0 0 64 120,485 0 110 120,1016 0 64 120"),
+    # inner 1840x2208: rounded corners only (camera is in the bezel)
+    "inner": ("0 0 64 60,1776 0 64 60",
+              "0 0 64 120,1776 0 64 120"),
+}
+
+def lid_closed():
+    """SW_LID of the 'hall effect sensor' input device (1 = closed)."""
+    for p in glob.glob("/sys/class/input/event*/device/name"):
+        try:
+            if open(p).read().strip() != "hall effect sensor":
+                continue
+            ev = p.split("/")[4]
+            with open("/dev/input/" + ev, "rb") as f:
+                buf = array.array("B", [0] * 8)
+                # EVIOCGSW(len) = _IOC(_IOC_READ, 'E', 0x1b, len)
+                fcntl.ioctl(f, 0x80000000 | (len(buf) << 16) | (0x45 << 8) | 0x1b, buf)
+                return bool(buf[0] & 1)  # SW_LID = 0
+        except OSError:
+            pass
+    return False  # unknown: assume open (inner)
+
+def main():
+    args = sys.argv[1:]
+    mode = next((a for a in args if a in ("auto", "inner", "cover")), "auto")
+    if mode == "auto":
+        mode = "cover" if lid_closed() else "inner"
+    collapsed, expanded = CUTOUTS[mode]
+    out = []
+    for line in open(SRC).read().splitlines():
+        if line.strip().startswith(("DisplayCutoutsCollapsed:", "DisplayCutoutsExpanded:")):
+            continue
+        out.append(line)
+        if line.strip().startswith("OfonoPlugin:"):
+            out.append('  DisplayCutoutsCollapsed: "%s"' % collapsed)
+            out.append('  DisplayCutoutsExpanded: "%s"' % expanded)
+    os.makedirs(DST_DIR, exist_ok=True)
+    tmp = DST + ".tmp"   # not *.yaml: libdeviceinfo would pick it up
+    with open(tmp, "w") as f:
+        f.write("\n".join(out) + "\n")
+    os.replace(tmp, DST)
+    if "--reload" in args:
+        subprocess.call(["gdbus", "call", "--session", "--dest", "com.lomiri.Shell",
+                         "--object-path", "/com/lomiri/Shell/Debugging",
+                         "--method", "com.lomiri.Shell.Debugging.ReloadDeviceInfo"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(mode)
+
+main()

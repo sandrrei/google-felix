@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix per-panel display cutouts for Lomiri
+Before=lightdm.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-cutouts auto
+ExecStartPost=/bin/chown -R phablet:phablet /run/felix-deviceinfo
+
+[Install]
+WantedBy=multi-user.target

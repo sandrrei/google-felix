@@ -12,6 +12,8 @@ felix:
     - InvertedLandscape
   PrimaryOrientation: Portrait
   OfonoPlugin: binder
+  DisplayCutoutsCollapsed: "0 0 64 60,495 0 90 60,1016 0 64 60"
+  DisplayCutoutsExpanded: "0 0 64 120,485 0 110 120,1016 0 64 120"
   RepowerdScriptPerfBoostLowPower:
     - /usr/libexec/repowerd/suspend
   RepowerdScriptPerfBoostInteractive:

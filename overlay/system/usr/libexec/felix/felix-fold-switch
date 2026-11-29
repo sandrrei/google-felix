@@ -1,0 +1,4 @@
+#!/bin/sh
+# felix: run by qtmir (QTMIR_FOLD_SWITCH_COMMAND) after a fold/unfold switch.
+/usr/libexec/felix/felix-cutouts auto --reload
+systemctl --user restart maliit-server

@@ -14,8 +14,10 @@ QTMIR_INNER_PANEL_POWER=/sys/class/backlight/panel0-backlight/bl_power
 QTMIR_COVER_PANEL_POWER=/sys/class/backlight/panel1-backlight/bl_power
 QTMIR_INNER_TOUCH_NAME=fst2
 QTMIR_COVER_TOUCH_NAME=fts_ext
-# felix: after a panel switch, restart the on-screen keyboard so it follows
-QTMIR_FOLD_SWITCH_COMMAND="systemctl --user restart maliit-server"
+# felix: after a panel switch, swap the display cutouts and restart the on-screen keyboard
+QTMIR_FOLD_SWITCH_COMMAND=/usr/libexec/felix/felix-fold-switch
 # felix: repowerd only drives panel0; mirror its brightness to the cover
 QTMIR_BRIGHTNESS_SOURCE=/sys/class/backlight/panel0-backlight
 QTMIR_COVER_BRIGHTNESS=/sys/class/backlight/panel1-backlight
+# felix: per-panel display cutouts, written by felix-cutouts
+DEVICEINFO_DEVICE_PATH=/run/felix-deviceinfo
