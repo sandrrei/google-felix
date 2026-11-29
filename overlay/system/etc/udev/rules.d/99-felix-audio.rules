@@ -1,0 +1,2 @@
+# felix: let PulseAudio (user phablet, group android_input) read the virtual headset jack
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="felix-headset-jack", GROUP="android_input", MODE="0660"
