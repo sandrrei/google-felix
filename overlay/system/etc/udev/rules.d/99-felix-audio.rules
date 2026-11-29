@@ -1,2 +1,3 @@
-# felix: let PulseAudio (user phablet, group android_input) read the virtual headset jack
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="felix-headset-jack", GROUP="android_input", MODE="0660"
+# felix: let PulseAudio (user phablet, group android_input) read the virtual headset jack,
+# and keep it away from libinput (lomiri-system-compositor reads every input device)
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="felix-headset-jack", GROUP="android_input", MODE="0660", ENV{LIBINPUT_IGNORE_DEVICE}="1"
