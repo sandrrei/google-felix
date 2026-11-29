@@ -2,7 +2,7 @@
 
 Halium 16 / Ubuntu Touch 24.04-2.x adaptation for the Google Pixel Fold (`felix`, Tensor G2 / GS201), on the Android 16 vendor.
 
-> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Lomiri uses one panel at a time (inner when open, cover when closed) and switches live on fold/unfold, upright on both. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
+> **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Lomiri uses one panel at a time (inner when open, cover when closed) and switches live on fold/unfold, upright on both. Speaker and microphone work. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
 
 Project notes, device analysis and progress log: [sandrrei/ubuntu-touch-pixel-fold](https://github.com/sandrrei/ubuntu-touch-pixel-fold).
 
@@ -50,6 +50,10 @@ felix-specific values:
   - `overlay/system/etc/environment` also sets `QTMIR_FOLD_ENABLE_PATH`, `QTMIR_*_PANEL_POWER`, `QTMIR_*_TOUCH_NAME`, `QTMIR_FOLD_SWITCH_COMMAND` (restart the keyboard after a switch) and `QTMIR_BRIGHTNESS_SOURCE` / `QTMIR_COVER_BRIGHTNESS` (repowerd only drives panel0).
   - `overlay/system/etc/default/lsc-wrapper.d/60-felix.conf`: `MIR_SERVER_DISPLAY_CONFIG=sidebyside` for the system compositor only, so the unused panel stays dark instead of cloning the active one.
 
+- Audio (PulseAudio with `pulseaudio-modules-droid`, which loads the vendor HIDL audio HAL in-process):
+  - `overlay/system/usr/share/halium-overlay/vendor/etc/audio_policy_configuration.xml`: the vendor file adapted to the module (built for API 30 / Android 11): `AUDIO_OUTPUT_FLAG_SPATIALIZER` replaced by `DIRECT`, the Bluetooth module include disabled, the BLE device ports and their routes removed (the module skips the unknown BLE devices but the routes still point at them, and it crashes on the NULL sink), and a `PCM_16_BIT` profile added to `primary output` and `deep buffer` (their only profile is `PCM_FLOAT`, which the module ignores, so the speaker output could not be opened).
+  - `overlay/system/etc/systemd/user/pulseaudio.service.d/hybris.conf`: `LD_PRELOAD=libtls-padding.so` and `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=4096`, as `lsc-wrapper` does for the compositor. Without them the Bionic TLS of the vendor libraries corrupts PulseAudio.
+  - `overlay/system/usr/libexec/felix/felix-headset-jack.py` + `felix-headset-jack.service` + `99-felix-audio.rules`: a `uinput` device with the headset switches, always "unplugged". The Pixel Fold has no 3.5 mm jack, so jack detection found no input device and `module-droid-card` aborted while cleaning up.
 - `overlay/system/usr/lib/systemd/user/maliit-server.service.d/felix-restart.conf`: keep retrying the on-screen keyboard server when it starts before Lomiri (after a lightdm restart).
 
 Known issue: if `lomiri-system-compositor` crashes, the Android `vendor.hwcomposer-3` service can be left in a bad state (still `running`), and every new compositor start then dies with signal 11. Restart it before lightdm:
