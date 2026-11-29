@@ -28,6 +28,14 @@ ORIENTATIONS = {
     True:  {"0": "270", "1": "90"},   # folded: cover panel (Qt convention)
     False: {"0": "180", "1": "90"},   # open: inner panel (Qt convention)
 }
+# The same for captured photos and videos (aal.camera.capture_orientations,
+# felix patch to qtubuntu-camera). The HAL takes the capture rotation relative
+# to Android's natural orientation of the panel, which on the inner panel is
+# 90 degrees off Lomiri's: there the viewfinder and capture values differ.
+CAPTURE_ORIENTATIONS = {
+    True:  {"0": "270", "1": "90"},   # folded: same as the viewfinder
+    False: {"0": "270", "1": "0"},    # open
+}
 DEVICE_STATE_NORMAL, DEVICE_STATE_FOLDED = 0, 4
 EV_SW, SW_LID = 5, 0
 EVENT = struct.Struct("llHHi")  # struct input_event on 64-bit
@@ -64,6 +72,8 @@ def lid_closed(fd):
 def notify(closed, quiet=False):
     for cam, deg in ORIENTATIONS[closed].items():
         android("/system/bin/setprop", "aal.camera.orientations." + cam, deg)
+    for cam, deg in CAPTURE_ORIENTATIONS[closed].items():
+        android("/system/bin/setprop", "aal.camera.capture_orientations." + cam, deg)
     state = DEVICE_STATE_FOLDED if closed else DEVICE_STATE_NORMAL
     r = android("/system/bin/service", "call", "media.camera", TRANSACTION, "i64", str(state))
     if not quiet:
