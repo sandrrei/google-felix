@@ -1,2 +1,7 @@
 debug.stagefright.c2inputsurface=-1
 ubuntu.widi.supported=1
+# Android's SystemSuspend waits up to 40 s before trying again after a few
+# short (< 2 s) suspends. The charger/battery drivers wake felix every ~15 s,
+# so with the backoff the phone stayed awake ~97% of the time with the screen
+# off. Suspend again right away instead.
+suspend.short_suspend_backoff_enabled=false
