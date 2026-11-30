@@ -19,7 +19,10 @@ def gdbus(path, method):
 
 
 def registered():
-    for path in re.findall(r"objectpath '([^']+)'", gdbus("/", "org.ofono.Manager.GetModems")):
+    # gdbus prints the "objectpath" type only before the first array element:
+    # ([(objectpath '/slot2', {...}), ('/slot1', {...})],)
+    modems = gdbus("/", "org.ofono.Manager.GetModems")
+    for path in re.findall(r"\(\s*(?:objectpath\s+)?'(/[^']*)',\s*\{", modems):
         props = gdbus(path, "org.ofono.NetworkRegistration.GetProperties")
         if re.search(r"'Status': <'(registered|roaming)'>", props):
             return True

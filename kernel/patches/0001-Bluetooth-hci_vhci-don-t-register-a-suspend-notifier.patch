@@ -1,0 +1,37 @@
+From: Sandro <sandrrei@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 21:00:00 +0000
+Subject: [PATCH] Bluetooth: hci_vhci: don't register a suspend notifier
+
+On Halium, hci0 is a vhci device served by bluebinder, which forwards
+HCI traffic to the Android Bluetooth HAL. On suspend, the HCI core's PM
+notifier sends commands to it (e.g. 0x0c1a, 0x0c52, 0x0c01). They reach
+the HAL, which takes a wakelock, so Android's SystemSuspend aborts the
+suspend ("Pending Wakeup Sources: userspace-abort"), and the commands
+then time out (-110) after 2 s each. With Bluetooth on, the device
+never suspends.
+
+The Android Bluetooth HAL handles the controller's own suspend, so the
+HCI core does not need to touch a vhci device: set
+HCI_QUIRK_NO_SUSPEND_NOTIFIER.
+
+Tested on the Google Pixel Fold (felix) running Ubuntu Touch.
+---
+ drivers/bluetooth/hci_vhci.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_vhci.c b/drivers/bluetooth/hci_vhci.c
+--- a/drivers/bluetooth/hci_vhci.c
++++ b/drivers/bluetooth/hci_vhci.c
+@@ -336,6 +336,12 @@
+ 
+ 	set_bit(HCI_QUIRK_VALID_LE_STATES, &hdev->quirks);
+ 
++	/* The device behind vhci (e.g. an Android Bluetooth HAL through
++	 * bluebinder) handles its own suspend; HCI commands sent from the PM
++	 * notifier only keep the system awake and time out.
++	 */
++	set_bit(HCI_QUIRK_NO_SUSPEND_NOTIFIER, &hdev->quirks);
++
+ 	if (hci_register_dev(hdev) < 0) {
+ 		BT_ERR("Can't register HCI device");
+ 		hci_free_dev(hdev);

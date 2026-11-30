@@ -1,6 +1,6 @@
 [Unit]
 Description=Felix: report the fold state to the Android camera service
-After=lxc@android.service
+After=lxc-android-config.service
 
 [Service]
 ExecStart=/usr/libexec/felix/felix-fold-camera

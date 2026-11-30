@@ -1,0 +1,38 @@
+#!/bin/sh
+# Let the Pixel Fold suspend: stop the Android services that kept it awake.
+# Found 2026-11-29 with /sys/power/suspend_stats, the kernel's "Pending Wakeup
+# Sources", /sys/class/wakeup counters and EPOLLWAKEUP in /proc/*/fdinfo.
+#
+# - modem "always-on" diagnostic logging (umts_dm0, ~80 wakeups/s, 2 GB of
+#   logs in /data/vendor/slog): ro.debuggable=1 builds keep it on. persist.,
+#   applied from the next modem start (reboot).
+# - vendor.health-gs201: its uevent socket (EPOLLWAKEUP) gets the battery
+#   events sent at suspend and aborted every attempt. Ubuntu Touch reads the
+#   battery from /sys/class/power_supply (UPower), not from this HAL.
+# - fps_hal: the fingerprint HAL fails to open the sensor and restarts in a
+#   loop (TEE calls through trusty); fingerprint is not used yet.
+# - gxp_logging, edgetpu_logging: DSP/TPU diagnostic logging.
+# - nfc_hal_service: NFC is not used by Ubuntu Touch; it polls the antenna.
+set -u
+
+A() { lxc-attach -n android -- "$@"; }
+
+# Wait for the Android services to be up (up to 2 minutes).
+i=0
+while [ $i -lt 60 ]; do
+    [ "$(A /system/bin/getprop init.svc.vendor.health-gs201 2>/dev/null)" = running ] && break
+    sleep 2; i=$((i + 1))
+done
+
+if [ "$(A /system/bin/getprop persist.vendor.sys.modem.logging.enable)" != false ]; then
+    A /system/bin/setprop persist.vendor.sys.modem.logging.enable false
+    echo "felix-power-tweaks: modem logging disabled (effective from next modem start)"
+fi
+
+for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging nfc_hal_service; do
+    A /system/bin/setprop ctl.stop "$s"
+done
+sleep 2
+for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging nfc_hal_service; do
+    echo "felix-power-tweaks: $s $(A /system/bin/getprop init.svc.$s)"
+done

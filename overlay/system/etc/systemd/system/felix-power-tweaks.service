@@ -1,0 +1,13 @@
+[Unit]
+Description=Felix: stop the Android services that keep the phone from suspending
+# Order only: the container is started by lxc-android-config.service. Pulling
+# in lxc@android.service starts a second unit that exits at once ("already
+# running") and then runs lxc-stop, which shuts the Android container down.
+After=lxc-android-config.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-power-tweaks
+
+[Install]
+WantedBy=multi-user.target
