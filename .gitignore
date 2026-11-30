@@ -3,3 +3,5 @@ workdir/
 out/
 *.img
 *.tar.*
+build-*.log
+out-before-*/
