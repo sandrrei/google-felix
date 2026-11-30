@@ -1,0 +1,53 @@
+#!/usr/bin/python3
+# Put the Wi-Fi chip in suspend mode while the screen is off, as Android does.
+#
+# In suspend mode the bcmdhd firmware filters broadcast/multicast traffic and
+# answers ARP itself, so the LAN's background chatter (mDNS, SSDP, ...) no
+# longer wakes the CPU; packets addressed to the phone (push notifications,
+# SSH) still do. Measured on felix (2026-11-30): ~60 -> 6 Wi-Fi wakeups in
+# 3 min with the screen off; messages sent to an open TCP connection arrived
+# within seconds.
+#
+# Android sends "SETSUSPENDMODE 1/0" through wpa_supplicant's DRIVER command;
+# Ubuntu's wpa_supplicant has no such command, so it is sent here directly
+# with the driver's private ioctl (SIOCDEVPRIVATE+1 on wlan0). The screen
+# state comes from repowerd's com.canonical.Unity.Screen.DisplayPowerStateChange
+# signal (state 0 = off, 1 = on). Suspend mode is turned off again when the
+# screen turns on, because new incoming connections (e.g. a new SSH login)
+# could fail while it is on.
+import ctypes, fcntl, socket, struct, subprocess, sys
+
+IFACE = b"wlan0"
+SIOCDEVPRIVATE_1 = 0x89F1
+
+
+def driver_cmd(cmd):
+    data = cmd.encode() + b"\0"
+    buf = ctypes.create_string_buffer(data, 4096)
+    priv = ctypes.create_string_buffer(
+        struct.pack("Qii", ctypes.addressof(buf), len(data), 4096))
+    ifr = struct.pack("16sQ16x", IFACE, ctypes.addressof(priv))
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        fcntl.ioctl(s.fileno(), SIOCDEVPRIVATE_1, ifr)
+
+
+def set_suspend(on):
+    try:
+        driver_cmd("SETSUSPENDMODE %d" % (1 if on else 0))
+        print("felix-wifi-suspend: suspend mode %s" % ("on" if on else "off"), flush=True)
+    except OSError as e:  # Wi-Fi off or interface down: nothing to do
+        print("felix-wifi-suspend: %s" % e, flush=True)
+
+
+mon = subprocess.Popen(
+    ["dbus-monitor", "--system",
+     "type='signal',member='DisplayPowerStateChange'"],
+    stdout=subprocess.PIPE, text=True)
+in_signal = False
+for line in mon.stdout:
+    if "member=DisplayPowerStateChange" in line:
+        in_signal = True
+    elif in_signal and line.strip().startswith("int32"):
+        in_signal = False
+        set_suspend(line.split()[1] == "0")
+sys.exit(1)

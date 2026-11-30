@@ -13,6 +13,9 @@
 #   loop (TEE calls through trusty); fingerprint is not used yet.
 # - gxp_logging, edgetpu_logging: DSP/TPU diagnostic logging.
 # - nfc_hal_service: NFC is not used by Ubuntu Touch; it polls the antenna.
+# - RIL debug logging (persist.vendor.ril.log_mask=3 on debug builds): writes
+#   ~90 KB/min to /data/vendor/radio/sit-ril. persist., applied from the next
+#   RIL start (reboot).
 set -u
 
 A() { lxc-attach -n android -- "$@"; }
@@ -27,6 +30,11 @@ done
 if [ "$(A /system/bin/getprop persist.vendor.sys.modem.logging.enable)" != false ]; then
     A /system/bin/setprop persist.vendor.sys.modem.logging.enable false
     echo "felix-power-tweaks: modem logging disabled (effective from next modem start)"
+fi
+
+if [ "$(A /system/bin/getprop persist.vendor.ril.log_mask)" != 0 ]; then
+    A /system/bin/setprop persist.vendor.ril.log_mask 0
+    echo "felix-power-tweaks: RIL logging disabled (effective from next RIL start)"
 fi
 
 for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging nfc_hal_service; do

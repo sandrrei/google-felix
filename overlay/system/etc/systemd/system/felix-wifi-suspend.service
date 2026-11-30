@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: Wi-Fi suspend mode while the screen is off
+After=dbus.service repowerd.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-wifi-suspend
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
