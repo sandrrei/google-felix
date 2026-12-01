@@ -1,0 +1,11 @@
+#!/bin/sh
+# felix: lomiri-system-compositor turns both panels on at (0,0) and the
+# spinner draws one fullscreen surface per panel, so the inner panel's
+# 1840-wide surface covers the cover panel and the logo is off-centre there.
+# Draw only on the panel in use: output 1 = inner, 2 = cover.
+REAL=/usr/libexec/felix/lomiri-system-compositor-spinner.real
+case "$(/usr/libexec/felix/felix-fold-state 2>/dev/null)" in
+    folded) exec "$REAL" -o 2 "$@" ;;
+    open)   exec "$REAL" -o 1 "$@" ;;
+esac
+exec "$REAL" "$@"

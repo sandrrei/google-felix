@@ -1,0 +1,19 @@
+#!/usr/bin/python3
+# felix: print "folded" or "open" from the lid switch (SW_LID) of the
+# "hall effect sensor" input device; print nothing if it can't be read.
+import fcntl, glob, os
+for ev in sorted(glob.glob('/dev/input/event*')):
+    try:
+        fd = os.open(ev, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        continue
+    try:
+        name = fcntl.ioctl(fd, 0x80ff4506, b'\0' * 255).rstrip(b'\0')
+        if name == b'hall effect sensor':
+            sw = fcntl.ioctl(fd, 0x8002451b, b'\0\0')   # EVIOCGSW, SW_LID = bit 0
+            print('folded' if sw[0] & 1 else 'open')
+            break
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
