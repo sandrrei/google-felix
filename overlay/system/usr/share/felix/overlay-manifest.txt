@@ -1,0 +1,21 @@
+# felix overlay manifest: path package version (generated 2026-12-01)
+/etc/default/aethercast aethercast 0.4+0~20260320175205.20+ubports24.04.2~1.gbpf946a3
+/etc/default/repowerd repowerd 2025.09+0~20261120180557.2+ubports24.04.2~1.gbpd0d323
+/etc/gbinder.conf libgbinder 1.1.52-0ubports1~20260911100623.2~d4855b1+ubports24.04.2
+/etc/UPower/UPower.conf upower 1.90.3-1
+/etc/usb-moded/90-device-specific-config.ini usb-moded-ubports-config 0.86.0+mer69-0ubports1+0~20260316041145.24+ubports24.04.2~1.gbp098e3a
+/usr/bin/lomiri-system-compositor-spinner lomiri-system-compositor 1.0.0+0~20260819165408.1+ubports24.04.2~1.gbpee9e2e
+/usr/lib/aarch64-linux-gnu/libgbinder-radio.so.1.6.6 libgbinder-radio1 1.6.6-0ubports1~20260911145607.2~e294965+ubports24.04.2
+/usr/lib/aarch64-linux-gnu/libmir1al.so.3 libmir1al3 2.9.0.1.8.3-0ubports1+0~20260922183534.3+ubports24.04.2~1.gbp5e637d
+/usr/lib/aarch64-linux-gnu/libmir1server.so.53 libmir1server53 1.8.3-0ubports1+0~20260922183534.3+ubports24.04.2~1.gbp5e637d
+/usr/lib/aarch64-linux-gnu/libqt5mir1server.so.1 libqt5mir1server1 0.7.2+0~20261126142233.7+ubports24.04.2~1.gbp59ab05
+/usr/lib/aarch64-linux-gnu/lomiri/qml/Lomiri/Launcher/libLomiriLauncher-qml.so lomiri-private 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
+/usr/lib/aarch64-linux-gnu/qt5/plugins/mediaservice/libaalcamera.so cameraplugin-aal 0.5.1+ubports0~20260427154349.6~a167428+ubports24.04.2
+/usr/libexec/lxc-android-config/device-hacks lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
+/usr/libexec/lxc-android-config/mount-android-partitions lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
+/usr/lib/lxc-android-config/common.sh lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
+/usr/lib/lxc-android-config/lxc-android-ready lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
+/usr/lib/waydroid/tools/services/user_manager.py waydroid 1.6.3-0ubports1~20260918093920.5~2c00440+ubports24.04.2
+/usr/share/lomiri/Greeter/Greeter.qml lomiri 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
+/usr/share/lomiri/Shell.qml lomiri 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
+/usr/share/repowerd/device-configs/config-default.xml repowerd-data 2025.09+0~20261120180557.2+ubports24.04.2~1.gbpd0d323
