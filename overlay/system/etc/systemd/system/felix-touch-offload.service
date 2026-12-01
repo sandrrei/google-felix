@@ -1,0 +1,11 @@
+[Unit]
+Description=Pixel Fold: disable the touch offload (palm rejection without Android)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-touch-offload
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

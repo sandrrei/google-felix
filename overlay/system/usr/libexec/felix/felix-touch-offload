@@ -1,0 +1,14 @@
+#!/bin/sh
+# felix: the Pixel touch driver (goog_touch_interface) can route touch frames
+# through the touch offload, which Android's userspace (twoshay) handles. On
+# Ubuntu Touch nothing does, and touches near the cover panel's edges and
+# corners come out as palm (MT_TOOL_PALM) and are dropped: the launcher's
+# Ubuntu button and the keyboard's corner keys did not react. Turn it off.
+# The touch drivers may probe late, so wait for them a little.
+for i in $(seq 30); do
+    ls /sys/devices/virtual/goog_touch_interface/gti.*/offload_enabled >/dev/null 2>&1 && break
+    sleep 1
+done
+for f in /sys/devices/virtual/goog_touch_interface/gti.*/offload_enabled; do
+    [ -w "$f" ] && echo 0 > "$f"
+done
