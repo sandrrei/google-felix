@@ -1,0 +1,17 @@
+#!/bin/sh
+# Write a copy of Ubuntu Touch's PulseAudio script (/etc/pulse/touch.pa) whose
+# native socket also accepts anonymous clients, for pulseaudio.service to use
+# (PULSE_SCRIPT, see pulseaudio.service.d/99-felix-waydroid.conf).
+#
+# Waydroid's Android audio HAL runs as the Android user "audioserver" and has
+# no PulseAudio cookie, so the default socket denies it ("Denied access to
+# client with invalid authentication data") and Android has no audio output.
+# The socket comes from pulseaudio.socket (systemd) and is already
+# world-writable; Ubuntu Touch apps are AppArmor-confined.
+#
+# Generated at every start, so it follows updates of touch.pa.
+set -eu
+out="${XDG_RUNTIME_DIR:?}/felix-touch.pa"
+sed 's|^load-module module-native-protocol-unix$|load-module module-native-protocol-unix auth-anonymous=1|' \
+    /etc/pulse/touch.pa > "$out.tmp"
+mv "$out.tmp" "$out"
