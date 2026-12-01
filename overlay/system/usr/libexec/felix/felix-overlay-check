@@ -1,0 +1,61 @@
+#!/bin/sh
+# felix-overlay-check - warn when a package that a google-felix overlay file
+# replaces has changed since the overlay copy was made.
+#
+# Some overlay files are full copies of package files with a felix change
+# (Lomiri QML, waydroid's user_manager.py, the spinner binary, libmir1al).
+# After a system update the package underneath may be newer than the copy.
+#
+#   felix-overlay-check record PATHS_FILE  print a manifest for the files
+#                                          listed in PATHS_FILE (one absolute
+#                                          path per line) -> save it as
+#                                          /usr/share/felix/overlay-manifest.txt
+#   felix-overlay-check [check]            compare the manifest with the
+#                                          installed package versions
+set -u
+MANIFEST=${FELIX_OVERLAY_MANIFEST:-/usr/share/felix/overlay-manifest.txt}
+
+pkg_of() {
+    # owning package of a path, ignoring dpkg-divert lines
+    dpkg -S "$1" 2>/dev/null | grep -v '^diversion' | head -1 | cut -d: -f1
+}
+
+ver_of() {
+    dpkg-query -W -f='${Version}' "$1" 2>/dev/null
+}
+
+case "${1:-check}" in
+record)
+    [ -n "${2:-}" ] && [ -r "$2" ] || { echo "usage: $0 record PATHS_FILE" >&2; exit 2; }
+    echo "# felix overlay manifest: path package version (generated $(date -u +%Y-%m-%d))"
+    while read -r path; do
+        [ -n "$path" ] || continue
+        pkg=$(pkg_of "$path")
+        if [ -n "$pkg" ]; then
+            echo "$path $pkg $(ver_of "$pkg")"
+        fi
+    done < "$2"
+    ;;
+check)
+    [ -r "$MANIFEST" ] || { echo "no manifest at $MANIFEST" >&2; exit 2; }
+    changed=0
+    while read -r path pkg ver; do
+        case "$path" in ''|'#'*) continue ;; esac
+        now=$(ver_of "$pkg")
+        if [ "$now" != "$ver" ]; then
+            echo "CHANGED  $pkg  $ver -> ${now:-not installed}  ($path)"
+            changed=1
+        fi
+    done < "$MANIFEST"
+    if [ $changed -eq 0 ]; then
+        echo "OK: every package replaced by the overlay is at the recorded version"
+    else
+        echo "Review the overlay copies above before rebuilding the image."
+    fi
+    exit $changed
+    ;;
+*)
+    echo "usage: $0 [check] | record PATHS_FILE" >&2
+    exit 2
+    ;;
+esac
