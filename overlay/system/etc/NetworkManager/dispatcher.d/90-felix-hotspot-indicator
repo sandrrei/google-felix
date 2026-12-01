@@ -1,0 +1,31 @@
+#!/bin/sh
+# felix: when the hotspot on wlan1 goes down, lomiri-indicator-network
+# keeps wlan1 as its Wi-Fi link and hides wlan0 (no Wi-Fi toggle, no
+# networks), and wlan0 often can't associate again until the Wi-Fi
+# radio is cycled (the APs reject it). Restart the indicator, and if
+# wlan0 hasn't reconnected by itself after a while, cycle the radio.
+[ "$1" = "wlan1" ] || exit 0
+[ "$2" = "down" ] || exit 0
+stamp=/run/felix-hotspot.stamp
+now=$(date +%s)
+if [ -f $stamp ] && [ $((now - $(cat $stamp))) -lt 30 ]; then
+    logger -t felix-hotspot "already handled, skipping"
+    exit 0
+fi
+echo $now > $stamp
+sleep 2
+uid=$(id -u phablet)
+runuser -u phablet -- env XDG_RUNTIME_DIR=/run/user/$uid \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus \
+    systemctl --user restart lomiri-indicator-network
+logger -t felix-hotspot "indicator restart rc=$?"
+sleep 10
+if [ "$(nmcli -g GENERAL.STATE dev show wlan0 | cut -d' ' -f1)" = "100" ]; then
+    logger -t felix-hotspot "wlan0 connected"
+    exit 0
+fi
+logger -t felix-hotspot "wlan0 not connected, cycling the Wi-Fi radio"
+echo $(date +%s) > $stamp
+nmcli radio wifi off
+sleep 2
+nmcli radio wifi on

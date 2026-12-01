@@ -5,3 +5,4 @@ ubuntu.widi.supported=1
 # so with the backoff the phone stayed awake ~97% of the time with the screen
 # off. Suspend again right away instead.
 suspend.short_suspend_backoff_enabled=false
+wifi.tethering.interface=wlan1
