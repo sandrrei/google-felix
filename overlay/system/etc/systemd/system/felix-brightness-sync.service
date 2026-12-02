@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: apply the brightness slider and auto-brightness to the inner panel too
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-brightness-sync
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

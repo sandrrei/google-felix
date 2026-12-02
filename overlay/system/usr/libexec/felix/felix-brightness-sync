@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+# Felix: repowerd only drives the cover panel's backlight (panel1), so the
+# brightness slider and auto-brightness never reached the inner panel (panel0),
+# which stayed at its boot value. Copy every change of panel1 to panel0, scaled
+# to panel0's range. Writing to a panel that is off does not turn it on.
+import subprocess
+
+SRC = "/sys/class/backlight/panel1-backlight"
+DST = "/sys/class/backlight/panel0-backlight"
+
+
+def read_int(path):
+    with open(path) as f:
+        return int(f.read())
+
+
+src_max = read_int(SRC + "/max_brightness")
+dst_max = read_int(DST + "/max_brightness")
+last = None
+
+
+def sync():
+    global last
+    try:
+        value = read_int(SRC + "/brightness")
+    except OSError:
+        return
+    if value == last:
+        return
+    last = value
+    target = round(value * dst_max / src_max)
+    if value > 0 and target == 0:
+        target = 1
+    try:
+        with open(DST + "/brightness", "w") as f:
+            f.write(str(target))
+    except OSError as e:
+        print("felix-brightness-sync: %s" % e, flush=True)
+
+
+sync()
+# Every write to a backlight's brightness sends a "change" uevent.
+mon = subprocess.Popen(
+    ["udevadm", "monitor", "--udev", "--subsystem-match=backlight"],
+    stdout=subprocess.PIPE, text=True)
+for line in mon.stdout:
+    if "panel1-backlight" in line:
+        sync()
+raise SystemExit(1)
