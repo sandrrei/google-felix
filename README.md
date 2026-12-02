@@ -1,5 +1,8 @@
 # Ubuntu Touch device repo — Google Pixel Fold (felix)
 
+> **Note:** This port is developed with the help of an AI assistant (Claude).
+> All changes are tested by me on my own Pixel Fold before they are published.
+
 Halium 16 / Ubuntu Touch 24.04-2.x adaptation for the Google Pixel Fold (`felix`, Tensor G2 / GS201), on the Android 16 vendor.
 
 > **Status:** 🚧 work in progress — builds and boots Ubuntu Touch 24.04 to the Lomiri UI, with SSH over USB. Lomiri uses one panel at a time (inner when open, cover when closed) and switches live on fold/unfold, upright on both. Speaker and microphone work; calls, SMS and LTE mobile data work. No public images. Flashing steps: [docs/08-first-boot.md](https://github.com/sandrrei/ubuntu-touch-pixel-fold/blob/main/docs/08-first-boot.md).
