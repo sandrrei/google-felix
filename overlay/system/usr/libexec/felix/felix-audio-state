@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+# Felix: tell Lomiri whether any sound is playing, so the volume keys can be
+# ignored while the screen is off, unless a call is active or something plays
+# (so a key pressed by accident in a pocket does not change the volume).
+# Exports a GAction group on the session bus: name org.felix.AudioState,
+# path /org/felix/AudioState, action "playing" with a boolean state.
+import json, subprocess, threading
+from gi.repository import Gio, GLib
+
+IGNORED_ROLES = ("feedbacksound", "event", "alert")  # key clicks, notifications
+
+
+def something_playing():
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
+                             capture_output=True, text=True, timeout=5).stdout
+        for s in json.loads(out or "[]"):
+            if not s.get("corked", True) and \
+                    s["properties"].get("media.role") not in IGNORED_ROLES:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+action = Gio.SimpleAction.new_stateful("playing", None, GLib.Variant("b", False))
+group = Gio.SimpleActionGroup()
+group.add_action(action)
+
+
+def update():
+    now = something_playing()
+    if action.get_state().get_boolean() != now:
+        action.set_state(GLib.Variant("b", now))
+    return False
+
+
+def watch_pulse():
+    p = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        if "sink-input" in line:
+            GLib.idle_add(update)
+    GLib.idle_add(loop.quit)
+
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+bus.export_action_group("/org/felix/AudioState", group)
+Gio.bus_own_name_on_connection(bus, "org.felix.AudioState",
+                               Gio.BusNameOwnerFlags.NONE, None, None)
+update()
+loop = GLib.MainLoop()
+threading.Thread(target=watch_pulse, daemon=True).start()
+loop.run()
+raise SystemExit(1)

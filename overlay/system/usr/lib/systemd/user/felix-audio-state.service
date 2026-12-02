@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: publish whether sound is playing (volume keys with the screen off)
+After=pulseaudio.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-audio-state
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
