@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: stop the failing fingerprint HAL until fingerprint works
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-fps-stop
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

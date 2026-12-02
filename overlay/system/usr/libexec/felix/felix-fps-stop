@@ -1,0 +1,12 @@
+#!/bin/sh
+# The FPC fingerprint HAL fails in fpc_tee_bio_init (TA error 0xffffffff) on this
+# port, and Android init restarts it every ~7 s. Each restart reloads the sensor and
+# its Trusty app, keeping the CPU and Trusty busy even with the screen off.
+# Stop it until fingerprint support works. To try it again:
+#   sudo systemctl disable --now felix-fps-stop; sudo setprop ctl.start fps_hal
+for i in $(seq 1 60); do
+    case "$(getprop init.svc.fps_hal)" in running|restarting) break ;; esac
+    sleep 2
+done
+setprop ctl.stop fps_hal
+logger -t felix-fps-stop "fps_hal stopped (now: $(getprop init.svc.fps_hal))"

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Felix: let Waydroid (HALIUM_16 image) render with the Mali-G710 instead of
+# SwiftShader. Runs before every Waydroid container start.
+#
+# - libGLES_mali.so needs the host's newer libc++, and the Pixel gralloc mapper
+#   (mapper.pixel.so) needs the host's libdmabufheap (BufferAllocator). Both are
+#   linked in from /vendor_extra (the host /vendor) through the Waydroid overlay.
+# - ro.hardware.gralloc=android makes hwcomposer.waydroid hand the GPU buffers to
+#   Lomiri over android_wlegl. With "default" it copies them through the CPU, and
+#   with Pixel gralloc buffers that path shows a black window.
+#
+# Revert: remove the waydroid-container drop-in zz-felix-gpu.conf, the links in
+# /var/lib/waydroid/overlay/vendor and the three lines from waydroid_settings.
+O=/var/lib/waydroid/overlay/vendor
+mkdir -p "$O/lib64/hw" "$O/lib"
+for l in libc++.so libdmabufheap.so; do
+    ln -sfn "/vendor_extra/lib64/$l" "$O/lib64/$l"
+    ln -sfn "/vendor_extra/lib/$l" "$O/lib/$l"
+done
+ln -sfn /vendor_extra/lib64/hw/vulkan.mali.so "$O/lib64/hw/vulkan.mali.so"
+
+# The settings file lives in the user's Waydroid data, which exists after the
+# first session start.
+for d in /home/*/.local/share/waydroid/data/misc; do
+    [ -d "$d" ] || continue
+    f="$d/waydroid_settings"
+    touch "$f"
+    for kv in ro.hardware.egl=mali ro.hardware.vulkan=mali ro.hardware.gralloc=android; do
+        k=${kv%%=*}
+        if grep -q "^$k=" "$f"; then
+            sed -i "s|^$k=.*|$kv|" "$f"
+        else
+            echo "$kv" >> "$f"
+        fi
+    done
+done
+exit 0
