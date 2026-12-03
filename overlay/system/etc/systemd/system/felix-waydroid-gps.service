@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: give Waydroid apps the phone's GPS position
+After=lomiri-location-service.service waydroid-container.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-gps
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

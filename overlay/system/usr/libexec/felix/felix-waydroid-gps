@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+# Felix: give Waydroid the phone's GPS position.
+#
+# Waydroid has no GNSS HAL, so Android apps (Waze, Maps) never get a gps fix.
+# This service adds a test ("mock") gps provider inside Android and, while an
+# Android app asks for gps, reads the position from lomiri-location-service
+# (through the Qt positioning plugin, as user phablet) and passes it on once a
+# second. Waydroid never touches the GPS chip itself, and the chip is only used
+# while an Android app wants a position (plus GRACE seconds).
+# Positions are never written to the log.
+import os, pwd, select, signal, subprocess, sys, time
+
+QML = "/usr/share/felix/waydroid-gps.qml"
+QMLSCENE = "/usr/lib/qt5/bin/qmlscene"
+USER = "phablet"
+POLL = 5      # seconds between checks of Android's gps request
+GRACE = 30    # keep reading the GPS this long after the last request
+END = "__FELIX_END__"
+SETUP = ("appops set com.android.shell android:mock_location allow >/dev/null 2>&1; "
+         "cmd location providers add-test-provider gps --supportsAltitude --supportsSpeed "
+         "--supportsBearing >/dev/null 2>&1; "
+         "cmd location providers set-test-provider-enabled gps true >/dev/null 2>&1")
+CHECK = 'dumpsys location | grep -m1 -A1 "gps provider"'
+
+
+def log(msg):
+    print("felix-waydroid-gps: " + msg, flush=True)
+
+
+def container_running():
+    try:
+        out = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return out.strip() == "RUNNING"
+    except Exception:
+        return False
+
+
+class Lines:
+    """Non-blocking line reader for a pipe, usable with select()."""
+    def __init__(self, f):
+        self.fd = f.fileno()
+        os.set_blocking(self.fd, False)
+        self.buf = b""
+
+    def read(self):
+        """Complete lines available now; None at end of file."""
+        try:
+            data = os.read(self.fd, 65536)
+        except BlockingIOError:
+            return []
+        if not data:
+            return None
+        self.buf += data
+        *lines, self.buf = self.buf.split(b"\n")
+        return [l.decode(errors="replace") for l in lines]
+
+
+class AndroidShell:
+    """One long-lived shell inside Waydroid, so each update costs one `cmd`."""
+    def __init__(self):
+        self.p = subprocess.Popen(["waydroid", "shell", "--", "sh"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.out = Lines(self.p.stdout)
+
+    def alive(self):
+        return self.p.poll() is None
+
+    def run(self, cmd, timeout=15):
+        """Run cmd and return its output, or None if the shell is gone or stuck."""
+        try:
+            self.p.stdin.write(f"{cmd}\necho {END}\n".encode())
+            self.p.stdin.flush()
+        except OSError:
+            return None
+        res, deadline = [], time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            if not select.select([self.out.fd], [], [], left)[0]:
+                continue
+            lines = self.out.read()
+            if lines is None:
+                return None
+            for l in lines:
+                if l.strip() == END:
+                    return "\n".join(res)
+                res.append(l)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.terminate()
+            self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
+class Reader:
+    """qmlscene running waydroid-gps.qml as phablet, printing 'POS lat lon acc'."""
+    def __init__(self):
+        pw = pwd.getpwnam(USER)
+        env = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir, "QT_QPA_PLATFORM": "offscreen",
+               "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}",
+               "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{pw.pw_uid}/bus"}
+        self.p = subprocess.Popen(["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}",
+                                   "--init-groups", QMLSCENE, QML], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+        self.out = Lines(self.p.stdout)
+        self.dead = False
+
+    def wait(self, timeout):
+        """Newest position (lat, lon, acc) received within timeout, or None."""
+        fix = None
+        if select.select([self.out.fd], [], [], timeout)[0]:
+            lines = self.out.read()
+            if lines is None:
+                self.dead = True
+                return None
+            for l in lines:
+                f = l.split()
+                if "POS" in f:
+                    i = f.index("POS")
+                    try:
+                        lat, lon, acc = float(f[i + 1]), float(f[i + 2]), float(f[i + 3])
+                    except (IndexError, ValueError):
+                        continue
+                    fix = (lat, lon, acc if acc > 0 else 20.0)
+        return fix
+
+    def close(self):
+        try:
+            self.p.terminate()
+            self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    shell = reader = None
+    last_req = -GRACE
+    next_check = 0.0
+    try:
+        while True:
+            if not container_running():
+                if reader:
+                    reader.close(); reader = None
+                if shell:
+                    shell.close(); shell = None
+                time.sleep(10)
+                continue
+
+            if shell is None or not shell.alive():
+                if shell:
+                    shell.close()
+                shell = AndroidShell()
+                if (shell.run("getprop sys.boot_completed") or "").strip() != "1":
+                    shell.close(); shell = None
+                    time.sleep(5)
+                    continue
+                shell.run(SETUP)
+                log("gps test provider ready in Waydroid")
+
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + POLL
+                out = shell.run(CHECK)
+                if out is None:
+                    shell.close(); shell = None
+                    continue
+                if "[mock]" not in out:
+                    shell.run(SETUP)
+                if "ProviderRequest[" in out and "ProviderRequest[OFF]" not in out:
+                    last_req = now
+
+            want = now - last_req < GRACE
+            if want and reader is None:
+                reader = Reader()
+                log("an Android app asked for gps: reading the phone's position")
+            elif not want and reader is not None:
+                reader.close(); reader = None
+                log("no gps request in Waydroid: GPS released")
+
+            if reader is None:
+                time.sleep(max(0.1, next_check - time.monotonic()))
+                continue
+            fix = reader.wait(max(0.1, next_check - time.monotonic()))
+            if reader.dead:
+                reader.close(); reader = None
+                log("position reader stopped; restarting it")
+                continue
+            if fix:
+                lat, lon, acc = fix
+                if shell.run(f"cmd location providers set-test-provider-location gps "
+                             f"--location {lat:.7f},{lon:.7f} --accuracy {acc:.1f}") is None:
+                    shell.close(); shell = None
+    finally:
+        if reader:
+            reader.close()
+        if shell:
+            shell.close()
+
+
+if __name__ == "__main__":
+    main()
