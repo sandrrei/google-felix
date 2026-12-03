@@ -10,16 +10,22 @@
 # property and the lid switch, and while the screen is on keeps only the panel
 # in use powered: the cover panel when folded, the inner panel when open.
 # With the screen off (both groups off) it does nothing.
-import array, fcntl, os
+#
+# On a fold or unfold, the panel that comes into use is turned on at once, but
+# the other one only SETTLE seconds later: turning a panel off while Lomiri
+# (qtmir) is still moving the shell between panels crashed Lomiri.
+import array, fcntl, os, time
 
 from gi.repository import Gio, GLib
 
 LSC = "com.lomiri.SystemCompositor.Display"
 PATH = "/com/lomiri/SystemCompositor/Display"
 EVIOCGSW = 0x8002451b   # EVIOCGSW(2): switch states; bit 0 = SW_LID (1 = folded)
+SETTLE = 5              # seconds after a fold/unfold before the unused panel goes off
 
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 lid_fd = -1
+settle_until = 0.0
 
 
 def log(msg):
@@ -90,7 +96,7 @@ def apply(reason):
     on = {"internal": internal, "external": external}
     if on[use] == 0:
         lsc("TurnOn", use)
-    if on[unused] > 0:
+    if on[unused] > 0 and time.monotonic() >= settle_until:
         if lsc("TurnOff", unused):
             log("%s: %s panel off" % (reason, "inner" if unused == "internal" else "cover"))
 
@@ -101,8 +107,13 @@ def on_properties_changed(conn, sender, path, iface, signal, params, *args):
         apply("screen on")
 
 
+def settled():
+    apply("fold" if folded() else "unfold")
+    return False
+
+
 def on_lid(fd, condition):
-    global lid_fd
+    global lid_fd, settle_until
     try:
         while os.read(fd, 4096):
             pass
@@ -113,7 +124,9 @@ def on_lid(fd, condition):
         lid_fd = -1
         GLib.timeout_add_seconds(5, find_lid)
         return False
-    apply("fold" if folded() else "unfold")
+    settle_until = time.monotonic() + SETTLE
+    apply("fold" if folded() else "unfold")      # turns on the panel now in use
+    GLib.timeout_add(int(SETTLE * 1000) + 200, settled)
     return True
 
 
