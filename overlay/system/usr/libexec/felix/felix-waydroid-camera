@@ -1,13 +1,45 @@
 #!/bin/sh
-# Felix: keep Waydroid's Android from starting its own cameraserver. It shares
-# the host camera provider (through host_binder) with Ubuntu Touch and holds
-# it: with Waydroid running, Ubuntu Touch apps (barcode reader, torch) could
-# not use the camera, and a camera request from Waydroid wedged the provider,
-# which hung the next shutdown. Remove the .rc file to give Waydroid a camera.
+# Felix: the camera belongs to Ubuntu Touch unless Waydroid is given it.
+#
+# Waydroid's cameraserver shares the host camera provider (through
+# host_binder) with Ubuntu Touch and holds it: with it running, Ubuntu Touch
+# apps (camera, barcode reader, torch) cannot use the camera, and a camera
+# left open in Waydroid wedged the provider, which hung the next shutdown.
+#
+#   felix-waydroid-camera          write the .rc (run before every container start)
+#   felix-waydroid-camera on       give the camera to Waydroid (starts its cameraserver)
+#   felix-waydroid-camera off      give it back to Ubuntu Touch (stops it)
+#   felix-waydroid-camera status   who has it
+#
+# The switch is the Android property debug.felix.camera (0 at every boot).
+# cameraserver must be started by Android's init, as its own user: started by
+# hand as root, system_server refuses to tell it which users may use the
+# camera, and every app is rejected.
+case "$1" in
+on|off)
+    v=0; [ "$1" = on ] && v=1
+    exec waydroid shell -- setprop debug.felix.camera "$v"
+    ;;
+status)
+    s=$(waydroid shell -- getprop init.svc.cameraserver 2>/dev/null)
+    echo "Waydroid cameraserver: ${s:-not running} ($( [ "$s" = running ] && echo 'camera in Waydroid' || echo 'camera in Ubuntu Touch'))"
+    exit 0
+    ;;
+esac
+
 D=/var/lib/waydroid/overlay/vendor/etc/init
 mkdir -p "$D"
 cat > "$D/felix-no-cameraserver.rc" <<'RC'
-on property:init.svc.cameraserver=running
+on boot
+    setprop debug.felix.camera 0
+
+on property:init.svc.cameraserver=running && property:debug.felix.camera=0
+    stop cameraserver
+
+on property:debug.felix.camera=1
+    start cameraserver
+
+on property:debug.felix.camera=0
     stop cameraserver
 RC
 exit 0
