@@ -1,0 +1,13 @@
+#!/bin/sh
+# Felix: keep Waydroid's Android from starting its own cameraserver. It shares
+# the host camera provider (through host_binder) with Ubuntu Touch and holds
+# it: with Waydroid running, Ubuntu Touch apps (barcode reader, torch) could
+# not use the camera, and a camera request from Waydroid wedged the provider,
+# which hung the next shutdown. Remove the .rc file to give Waydroid a camera.
+D=/var/lib/waydroid/overlay/vendor/etc/init
+mkdir -p "$D"
+cat > "$D/felix-no-cameraserver.rc" <<'RC'
+on property:init.svc.cameraserver=running
+    stop cameraserver
+RC
+exit 0
