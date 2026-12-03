@@ -1,0 +1,18 @@
+#!/bin/sh
+# Felix: make the eSIM reachable on Ubuntu Touch.
+#
+# The Pixel Fold has two physical SIM slots: 0 is the embedded eUICC (eSIM),
+# 1 is the SIM tray. Android's telephony maps them to the modem's logical
+# slots at every boot; on Ubuntu Touch nobody does, so the eSIM sat on no
+# logical slot and eSIM apps (USim/lpac) got SIM_ABSENT on slot2. Map the SIM
+# tray to logical slot 0 and the eSIM to logical slot 1 before oFono starts
+# (felix-simslots takes over IRadioConfig's responses while it runs).
+for i in $(seq 30); do
+    if /usr/libexec/felix/felix-simslots map 1 0 >/dev/null 2>&1; then
+        echo "felix-simslots-boot: SIM tray -> slot 0, eSIM -> slot 1"
+        exit 0
+    fi
+    sleep 2
+done
+echo "felix-simslots-boot: radio config service not ready, mapping not set"
+exit 0

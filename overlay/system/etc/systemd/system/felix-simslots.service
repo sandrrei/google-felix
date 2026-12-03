@@ -1,0 +1,12 @@
+[Unit]
+Description=Felix: map the SIM tray and the eSIM to the modem's logical slots
+After=lxc@android.service lxc-android-config.service
+Before=ofono.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-simslots-boot
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target
