@@ -1,0 +1,58 @@
+#!/bin/sh
+# Felix: the Waydroid apps kept active while the screen is off.
+# Run without arguments for the menu, or:
+#   felix-waydroid-apps list | add PACKAGE | remove PACKAGE | packages | apply
+LIST=$HOME/.config/felix/waydroid-active-apps
+mkdir -p "$(dirname "$LIST")"
+[ -f "$LIST" ] || printf '# Waydroid apps kept active with the screen off (one package per line)\ncom.whatsapp\n' > "$LIST"
+
+active()   { sed 's/#.*//; s/[[:space:]]//g; /^$/d' "$LIST"; }
+add()      { active | grep -qx "$1" || echo "$1" >> "$LIST"; }
+remove()   { grep -vx "[[:space:]]*$(printf '%s' "$1" | sed 's/[.]/\\./g')[[:space:]]*" "$LIST" > "$LIST.tmp"; mv "$LIST.tmp" "$LIST"; }
+installed() { sudo waydroid shell -- pm list packages -3 2>/dev/null | sed 's/^package://' | tr -d '\r' | sort; }
+apply()    { sudo /usr/libexec/felix/felix-waydroid-power apply && echo "Aplicado." || echo "O Waydroid não está a correr: a lista é aplicada quando o ecrã apagar."; }
+
+pick() {  # pick a line from stdin by number; prints the chosen line
+    tmp=$(mktemp); cat > "$tmp"
+    if [ ! -s "$tmp" ]; then echo "(vazio)" >&2; rm -f "$tmp"; return 1; fi
+    nl -w3 -s') ' "$tmp" >&2
+    printf 'Número (Enter para cancelar): ' >&2; read -r n < "${FELIX_TTY:-/dev/tty}"
+    case "$n" in ''|*[!0-9]*) rm -f "$tmp"; return 1 ;; esac
+    sed -n "${n}p" "$tmp"; rm -f "$tmp"
+}
+
+menu() {
+    while :; do
+        echo
+        echo "== Apps do Waydroid sempre ativas =="
+        echo " 1) Ver as apps ativas"
+        echo " 2) Adicionar uma app (escolher das instaladas)"
+        echo " 3) Remover uma app"
+        echo " 4) Ver todas as apps instaladas (* = ativa)"
+        echo " 5) Aplicar agora"
+        echo " 0) Sair"
+        printf 'Opção: '; read -r op
+        case "$op" in
+            1) echo; active | nl -w3 -s') ' ;;
+            2) echo; echo "A ler as apps do Waydroid (pode pedir o PIN)..."
+               p=$(installed | grep -vxF -f "$(active > /tmp/felix-act.$$; echo /tmp/felix-act.$$)" | pick) \
+                   && { add "$p"; echo "Adicionada: $p"; }; rm -f /tmp/felix-act.$$ ;;
+            3) echo; p=$(active | pick) && { remove "$p"; echo "Removida: $p"; } ;;
+            4) echo; A=$(active); installed | while read -r p; do
+                   echo "$A" | grep -qx "$p" && echo " * $p" || echo "   $p"; done ;;
+            5) apply ;;
+            0|q|Q) exit 0 ;;
+            *) echo "Opção inválida." ;;
+        esac
+    done
+}
+
+case "${1:-menu}" in
+    menu)     menu ;;
+    list)     active ;;
+    add)      [ -n "${2:-}" ] && add "$2" && active ;;
+    remove)   [ -n "${2:-}" ] && remove "$2" && active ;;
+    packages) A=$(active); installed | while read -r p; do echo "$A" | grep -qx "$p" && echo "* $p" || echo "  $p"; done ;;
+    apply)    apply ;;
+    *)        sed -n '2,4s/^# //p' "$0"; exit 1 ;;
+esac

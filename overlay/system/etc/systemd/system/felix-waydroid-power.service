@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: Waydroid sleeps with the screen off, except the apps in the active list
+After=repowerd.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-power
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

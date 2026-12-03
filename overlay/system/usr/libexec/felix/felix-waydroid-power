@@ -1,0 +1,136 @@
+#!/usr/bin/python3
+# Felix: save power with Waydroid running, keeping a chosen list of apps active.
+#
+# Android in Waydroid never sees the phone's screen turn off, so it never
+# enters Doze and every app keeps running in the background. This service
+# follows repowerd's DisplayPowerStateChange signal (state 0 = off, 1 = on):
+#   screen off -> Android screen off (KEYCODE_SLEEP) and deep Doze (force-idle)
+#   screen on  -> leave Doze, Android screen on (KEYCODE_WAKEUP)
+# Apps listed in ~phablet/.config/felix/waydroid-active-apps (one package per
+# line, edit with felix-waydroid-apps) are exempt from Doze and may run in the
+# background; every other third-party app is put in the "restricted" standby
+# bucket and may not run in the background. High-priority push messages (FCM)
+# still reach apps in Doze.
+#
+# Usage: felix-waydroid-power            (daemon, run by felix-waydroid-power.service)
+#        felix-waydroid-power apply      (apply the list now)
+import os, queue, subprocess, sys, threading
+
+LIST = "/home/phablet/.config/felix/waydroid-active-apps"
+STATE = "/run/felix-waydroid-power.applied"
+DEFAULT = "# Waydroid apps kept active with the screen off (one package per line)\ncom.whatsapp\n"
+
+
+def log(msg):
+    print("felix-waydroid-power: " + msg, flush=True)
+
+
+def container_running():
+    try:
+        out = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    return out.strip() == "RUNNING"
+
+
+def shell(cmd, timeout=60):
+    try:
+        return subprocess.run(["waydroid", "shell", "--", "sh", "-c", cmd],
+                              capture_output=True, text=True, timeout=timeout).stdout
+    except Exception as e:
+        log("shell failed: %s" % e)
+        return ""
+
+
+def android_ready():
+    return container_running() and shell("getprop sys.boot_completed", 15).strip() == "1"
+
+
+def read_list():
+    if not os.path.exists(LIST):
+        os.makedirs(os.path.dirname(LIST), exist_ok=True)
+        with open(LIST, "w") as f:
+            f.write(DEFAULT)
+        os.chown(os.path.dirname(LIST), 32011, 32011)
+        os.chown(LIST, 32011, 32011)
+    keep = set()
+    with open(LIST) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if line:
+                keep.add(line)
+    return keep
+
+
+def apply(force=False):
+    if not android_ready():
+        return False
+    keep = read_list()
+    key = "%s %s" % (shell("getprop ro.runtime.firstboot").strip(), os.stat(LIST).st_mtime)
+    try:
+        old = open(STATE).read()
+    except OSError:
+        old = ""
+    if not force and old == key:
+        return True
+    pkgs = [l.split(":", 1)[1].strip() for l in shell("pm list packages -3").splitlines()
+            if l.startswith("package:")]
+    cmds = ["dumpsys deviceidle enable all >/dev/null"]
+    for p in pkgs:
+        if p in keep:
+            cmds.append("dumpsys deviceidle whitelist +%s >/dev/null; "
+                        "cmd appops set %s RUN_ANY_IN_BACKGROUND allow; "
+                        "am set-standby-bucket %s active" % (p, p, p))
+        else:
+            cmds.append("dumpsys deviceidle whitelist -%s >/dev/null 2>&1; "
+                        "cmd appops set %s RUN_ANY_IN_BACKGROUND ignore; "
+                        "am set-standby-bucket %s restricted" % (p, p, p))
+    shell("; ".join(cmds), 120)
+    with open(STATE, "w") as f:
+        f.write(key)
+    log("applied: active %s, restricted %d other apps"
+        % (sorted(keep & set(pkgs)), len(set(pkgs) - keep)))
+    return True
+
+
+def screen(on):
+    if not android_ready():
+        return
+    if on:
+        shell("dumpsys deviceidle unforce >/dev/null; input keyevent KEYCODE_WAKEUP")
+        log("screen on: Android awake")
+    else:
+        apply()
+        shell("input keyevent KEYCODE_SLEEP; dumpsys deviceidle force-idle deep >/dev/null")
+        log("screen off: Android asleep, deep Doze")
+
+
+def worker(q):
+    while True:
+        on = q.get()
+        while not q.empty():      # only the latest state matters
+            on = q.get()
+        screen(on)
+
+
+def daemon():
+    q = queue.Queue()
+    threading.Thread(target=worker, args=(q,), daemon=True).start()
+    mon = subprocess.Popen(["dbus-monitor", "--system",
+                            "type='signal',member='DisplayPowerStateChange'"],
+                           stdout=subprocess.PIPE, text=True)
+    in_signal = False
+    for line in mon.stdout:
+        if "member=DisplayPowerStateChange" in line:
+            in_signal = True
+        elif in_signal and line.strip().startswith("int32"):
+            in_signal = False
+            q.put(line.split()[1] != "0")
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "apply":
+        sys.exit(0 if apply(force=True) else 1)
+    daemon()
