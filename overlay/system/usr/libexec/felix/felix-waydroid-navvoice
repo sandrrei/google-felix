@@ -1,0 +1,200 @@
+#!/usr/bin/python3
+# Felix: make Waze's spoken directions in Waydroid loud enough.
+#
+# Waze's voice comes out much quieter than music apps, even with every volume
+# at maximum. Waydroid sends Android audio to PulseAudio in more than one
+# stream (music on one, other sounds on another), and the streams carry no
+# name that tells them apart. While Waze is running, this service checks
+# Android's audio focus every POLL seconds; when Waze asks to speak, it raises
+# the Waydroid streams that were idle until then (or new ones) to GAIN percent,
+# leaving the stream that was already playing music alone, and puts them back
+# to 100% when Waze is done. Notifications and other sounds stay normal.
+#
+# GAIN is read from ~phablet/.config/felix/waydroid-nav-voice (a number,
+# default 200; above about 300 the voice starts to distort).
+import json, os, pwd, select, signal, subprocess, sys, time
+
+USER = "phablet"
+GAIN_FILE = "/home/phablet/.config/felix/waydroid-nav-voice"
+DEFAULT_GAIN = 200
+POLL = 0.5         # audio focus check while Waze is running
+APP_CHECK = 5      # check for a running Waze every APP_CHECK seconds
+END = "__FELIX_END__"
+FOCUS = ('dumpsys audio | sed -n "/Audio Focus stack entries/,/No external focus policy/p" '
+         '| grep -c "pack: com.waze"')
+
+pw = pwd.getpwnam(USER)
+PA_ENV = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir,
+          "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}"}
+
+
+def log(msg):
+    print("felix-waydroid-navvoice: " + msg, flush=True)
+
+
+def gain():
+    try:
+        with open(GAIN_FILE) as f:
+            return max(100, min(400, int(f.read().split()[0])))
+    except (OSError, ValueError, IndexError):
+        return DEFAULT_GAIN
+
+
+def container_running():
+    try:
+        out = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return out.strip() == "RUNNING"
+    except Exception:
+        return False
+
+
+def pactl(*args):
+    try:
+        return subprocess.run(["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}",
+                               "--init-groups", "pactl", *args], env=PA_ENV,
+                              capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return ""
+
+
+def waydroid_streams():
+    """{sink input index: True if it is playing} for Waydroid's streams."""
+    try:
+        inputs = json.loads(pactl("-f", "json", "list", "sink-inputs") or "[]")
+    except ValueError:
+        return {}
+    res = {}
+    for i in inputs:
+        props = i.get("properties", {})
+        if "waydroid" in props.get("module-stream-restore.id", "").lower() or \
+           props.get("application.name") == "Waydroid":
+            res[i["index"]] = int(i.get("buffer_latency_usec", 0) or 0) > 0
+    return res
+
+
+def set_volume(indexes, percent):
+    for idx in indexes:
+        pactl("set-sink-input-volume", str(idx), f"{percent}%")
+
+
+class AndroidShell:
+    """One long-lived shell inside Waydroid."""
+    def __init__(self):
+        self.p = subprocess.Popen(["waydroid", "shell", "--", "sh"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.fd = self.p.stdout.fileno()
+        os.set_blocking(self.fd, False)
+        self.buf = b""
+
+    def alive(self):
+        return self.p.poll() is None
+
+    def run(self, cmd, timeout=15):
+        """Run cmd and return its output, or None if the shell is gone or stuck."""
+        try:
+            self.p.stdin.write(f"{cmd}\necho {END}\n".encode())
+            self.p.stdin.flush()
+        except OSError:
+            return None
+        res, deadline = [], time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            if not select.select([self.fd], [], [], left)[0]:
+                continue
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                continue
+            if not data:
+                return None
+            self.buf += data
+            *lines, self.buf = self.buf.split(b"\n")
+            for l in lines:
+                l = l.decode(errors="replace")
+                if l.strip() == END:
+                    return "\n".join(res)
+                res.append(l)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.terminate()
+            self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    shell = None
+    boosted = []          # stream indexes currently raised
+    before = {}           # Waydroid streams just before Waze asked to speak
+    waze = False
+    next_app_check = 0.0
+    # A raised volume may have been saved by PulseAudio for Waydroid: start clean.
+    set_volume(waydroid_streams(), 100)
+    try:
+        while True:
+            now = time.monotonic()
+            if now >= next_app_check:
+                next_app_check = now + APP_CHECK
+                if not container_running():
+                    if shell:
+                        shell.close(); shell = None
+                    boosted, waze = [], False
+                    time.sleep(10)
+                    continue
+                if shell is None or not shell.alive():
+                    if shell:
+                        shell.close()
+                    shell = AndroidShell()
+                out = shell.run("pidof com.waze")
+                if out is None:
+                    shell.close(); shell = None
+                    continue
+                running = bool(out.strip())
+                if running != waze:
+                    waze = running
+                    log("Waze started: watching for its voice" if waze else "Waze closed")
+                    if not waze and boosted:
+                        set_volume(boosted, 100); boosted = []
+
+            if not waze:
+                time.sleep(max(0.1, next_app_check - time.monotonic()))
+                continue
+
+            out = shell.run(FOCUS)
+            if out is None:
+                shell.close(); shell = None
+                next_app_check = 0.0
+                continue
+            speaking = out.strip().splitlines()[-1:] not in ([], ["0"])
+            streams = waydroid_streams()
+            if speaking and not boosted:
+                boosted = [i for i in streams if i not in before or not before[i]]
+                if boosted:
+                    g = gain()
+                    set_volume(boosted, g)
+                    log(f"Waze speaking: stream(s) {boosted} raised to {g}%")
+            elif not speaking:
+                if boosted:
+                    set_volume([i for i in boosted if i in streams], 100)
+                    log("Waze done: back to 100%")
+                    boosted = []
+                before = streams
+            time.sleep(POLL)
+    finally:
+        if boosted:
+            set_volume(boosted, 100)
+        if shell:
+            shell.close()
+
+
+if __name__ == "__main__":
+    main()

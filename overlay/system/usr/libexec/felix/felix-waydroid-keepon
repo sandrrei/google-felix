@@ -1,0 +1,153 @@
+#!/usr/bin/python3
+# Felix: keep the phone's screen on while a Waydroid app asks Android to.
+#
+# Apps like Waze or video players keep the screen on with FLAG_KEEP_SCREEN_ON
+# (or a screen wake lock). Inside Waydroid that request stays in Android and
+# Ubuntu Touch dims and turns the screen off anyway. Every POLL seconds this
+# service looks for a screen wake lock in Android's `dumpsys power` and, while
+# one is held, holds a keepDisplayOn request on repowerd
+# (com.canonical.Unity.Screen). The power button still turns the screen off;
+# felix-waydroid-power then puts Android to sleep and the wake lock goes away.
+import os, re, select, signal, subprocess, sys, time
+
+from gi.repository import Gio, GLib
+
+POLL = 5
+END = "__FELIX_END__"
+CHECK = 'dumpsys power | grep -E "^ +(FULL|SCREEN_BRIGHT|SCREEN_DIM)_WAKE_LOCK"'
+WS = re.compile(r"WorkSource\{\d+ ([\w.]+)")
+
+
+def log(msg):
+    print("felix-waydroid-keepon: " + msg, flush=True)
+
+
+def container_running():
+    try:
+        out = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return out.strip() == "RUNNING"
+    except Exception:
+        return False
+
+
+class AndroidShell:
+    """One long-lived shell inside Waydroid."""
+    def __init__(self):
+        self.p = subprocess.Popen(["waydroid", "shell", "--", "sh"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.fd = self.p.stdout.fileno()
+        os.set_blocking(self.fd, False)
+        self.buf = b""
+
+    def alive(self):
+        return self.p.poll() is None
+
+    def run(self, cmd, timeout=15):
+        """Run cmd and return its output, or None if the shell is gone or stuck."""
+        try:
+            self.p.stdin.write(f"{cmd}\necho {END}\n".encode())
+            self.p.stdin.flush()
+        except OSError:
+            return None
+        res, deadline = [], time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            if not select.select([self.fd], [], [], left)[0]:
+                continue
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                continue
+            if not data:
+                return None
+            self.buf += data
+            *lines, self.buf = self.buf.split(b"\n")
+            for l in lines:
+                l = l.decode(errors="replace")
+                if l.strip() == END:
+                    return "\n".join(res)
+                res.append(l)
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.terminate()
+            self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
+class Screen:
+    """keepDisplayOn request on repowerd; it is dropped if this process exits."""
+    def __init__(self):
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        self.cookie = None
+
+    def _call(self, method, args, rtype):
+        return self.bus.call_sync("com.canonical.Unity.Screen", "/com/canonical/Unity/Screen",
+                                  "com.canonical.Unity.Screen", method, args,
+                                  GLib.VariantType(rtype) if rtype else None,
+                                  Gio.DBusCallFlags.NONE, 5000, None)
+
+    def hold(self):
+        if self.cookie is None:
+            self.cookie = self._call("keepDisplayOn", None, "(i)").unpack()[0]
+
+    def release(self):
+        if self.cookie is not None:
+            try:
+                self._call("removeDisplayOnRequest", GLib.Variant("(i)", (self.cookie,)), None)
+            except GLib.Error:
+                pass
+            self.cookie = None
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    screen = Screen()
+    shell = None
+    try:
+        while True:
+            if not container_running():
+                if screen.cookie is not None:
+                    screen.release()
+                    log("Waydroid stopped: screen timeout back to normal")
+                if shell:
+                    shell.close(); shell = None
+                time.sleep(10)
+                continue
+            if shell is None or not shell.alive():
+                if shell:
+                    shell.close()
+                shell = AndroidShell()
+            out = shell.run(CHECK)
+            if out is None:
+                shell.close(); shell = None
+                time.sleep(POLL)
+                continue
+            locks = [l for l in out.splitlines() if "_WAKE_LOCK" in l]
+            if locks and screen.cookie is None:
+                apps = sorted({m.group(1) for l in locks for m in [WS.search(l)] if m})
+                try:
+                    screen.hold()
+                    log("keeping the screen on for " + (", ".join(apps) or "an Android app"))
+                except GLib.Error as e:
+                    log("keepDisplayOn failed: " + e.message)
+            elif not locks and screen.cookie is not None:
+                screen.release()
+                log("no Android app keeps the screen on: normal timeout")
+            time.sleep(POLL)
+    finally:
+        screen.release()
+        if shell:
+            shell.close()
+
+
+if __name__ == "__main__":
+    main()

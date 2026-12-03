@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: keep the screen on while a Waydroid app asks for it
+After=repowerd.service waydroid-container.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-keepon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

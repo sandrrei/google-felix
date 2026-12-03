@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: louder Waze voice in Waydroid while it speaks
+After=waydroid-container.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-navvoice
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
