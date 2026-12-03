@@ -110,7 +110,7 @@ mon = subprocess.Popen(
     ["udevadm", "monitor", "--udev", "--subsystem-match=backlight"],
     stdout=subprocess.PIPE, text=True, bufsize=1)
 os.set_blocking(mon.stdout.fileno(), False)
-RESYNC = (0.3, 1.0, 2.5)    # seconds after a fold/unfold
+RESYNC = (0.15, 0.3, 0.45, 0.6, 0.8, 1.0, 2.5)    # seconds after a fold/unfold
 pending = []
 while mon.poll() is None:
     fds = [mon.stdout] + ([lid_fd] if lid_fd >= 0 else [])
