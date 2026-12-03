@@ -3,10 +3,23 @@
 # brightness slider and auto-brightness never reached the inner panel (panel0),
 # which stayed at its boot value. Copy every change of panel1 to panel0, scaled
 # to panel0's range. Writing to a panel that is off does not turn it on.
-import subprocess
+#
+# While folded, panel0 gets brightness 0: lomiri-system-compositor turns both
+# panels on when the screen turns on, so the inner panel stayed lit inside the
+# folded phone. (The real fix belongs in the system compositor.)
+#
+# High brightness mode (HBM, for direct sunlight): repowerd supports one HBM
+# file only, and this phone has two panels. When the brightness reaches the
+# top of the auto-brightness curve (direct sunlight, or the slider at maximum)
+# HBM is turned on for the panel in use (cover when folded, inner when open),
+# and turned off again below a lower threshold and on the other panel.
+import array, fcntl, os, subprocess
 
-SRC = "/sys/class/backlight/panel1-backlight"
-DST = "/sys/class/backlight/panel0-backlight"
+SRC = "/sys/class/backlight/panel1-backlight"   # cover panel, driven by repowerd
+DST = "/sys/class/backlight/panel0-backlight"   # inner panel
+HBM_ON = 3500     # panel1 units (max 3584): auto-brightness above ~20000 lux
+HBM_OFF = 3000    # hysteresis, so HBM does not flicker on and off
+EVIOCGSW = 0x8002451b   # EVIOCGSW(2): switch states; bit 0 = SW_LID (1 = folded)
 
 
 def read_int(path):
@@ -14,36 +27,86 @@ def read_int(path):
         return int(f.read())
 
 
+def read_str(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def write(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+def open_lid():
+    for entry in sorted(os.listdir("/sys/class/input")):
+        if entry.startswith("event") and \
+                read_str("/sys/class/input/%s/device/name" % entry) == "hall effect sensor":
+            return os.open("/dev/input/" + entry, os.O_RDONLY | os.O_NONBLOCK)
+    return -1
+
+
+lid_fd = open_lid()
+
+
+def folded():
+    if lid_fd < 0:
+        return False
+    buf = array.array("B", [0, 0])
+    try:
+        fcntl.ioctl(lid_fd, EVIOCGSW, buf, True)
+    except OSError:
+        return False
+    return bool(buf[0] & 1)
+
+
 src_max = read_int(SRC + "/max_brightness")
 dst_max = read_int(DST + "/max_brightness")
 last = None
+hbm = False
 
 
 def sync():
-    global last
+    global last, hbm
     try:
         value = read_int(SRC + "/brightness")
     except OSError:
         return
-    if value == last:
-        return
-    last = value
-    target = round(value * dst_max / src_max)
-    if value > 0 and target == 0:
+    is_folded = folded()
+    target = 0 if is_folded else round(value * dst_max / src_max)
+    if value > 0 and target == 0 and not is_folded:
         target = 1
-    try:
-        with open(DST + "/brightness", "w") as f:
-            f.write(str(target))
-    except OSError as e:
-        print("felix-brightness-sync: %s" % e, flush=True)
+    if (value, is_folded) != last:
+        last = (value, is_folded)
+        if not write(DST + "/brightness", target):
+            print("felix-brightness-sync: cannot write panel0 brightness", flush=True)
+
+    if value >= HBM_ON:
+        hbm = True
+    elif value < HBM_OFF:
+        hbm = False
+    active = SRC if is_folded else DST
+    for panel in (SRC, DST):
+        want = "1" if (hbm and panel == active) else "0"
+        current = read_str(panel + "/hbm_mode")
+        if current and current != want and write(panel + "/hbm_mode", want):
+            print("felix-brightness-sync: %s HBM %s (brightness %d)"
+                  % (panel.split("/")[-1], "on" if want == "1" else "off", value), flush=True)
 
 
 sync()
-# Every write to a backlight's brightness sends a "change" uevent.
+# Every write to a backlight's brightness sends a "change" uevent; panel state
+# changes (fold/unfold, screen on/off) send them too.
 mon = subprocess.Popen(
     ["udevadm", "monitor", "--udev", "--subsystem-match=backlight"],
     stdout=subprocess.PIPE, text=True)
 for line in mon.stdout:
-    if "panel1-backlight" in line:
+    if "-backlight" in line:
         sync()
 raise SystemExit(1)
