@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: keep only the panel in use powered (cover when folded, inner when open)
+After=lightdm.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-panel-power
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

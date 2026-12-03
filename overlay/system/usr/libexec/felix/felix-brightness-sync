@@ -13,7 +13,7 @@
 # top of the auto-brightness curve (direct sunlight, or the slider at maximum)
 # HBM is turned on for the panel in use (cover when folded, inner when open),
 # and turned off again below a lower threshold and on the other panel.
-import array, fcntl, os, subprocess
+import array, fcntl, os, select, subprocess, time
 
 SRC = "/sys/class/backlight/panel1-backlight"   # cover panel, driven by repowerd
 DST = "/sys/class/backlight/panel0-backlight"   # inner panel
@@ -72,7 +72,7 @@ last = None
 hbm = False
 
 
-def sync():
+def sync(force=False):
     global last, hbm
     try:
         value = read_int(SRC + "/brightness")
@@ -82,7 +82,7 @@ def sync():
     target = 0 if is_folded else round(value * dst_max / src_max)
     if value > 0 and target == 0 and not is_folded:
         target = 1
-    if (value, is_folded) != last:
+    if force or (value, is_folded) != last:
         last = (value, is_folded)
         if not write(DST + "/brightness", target):
             print("felix-brightness-sync: cannot write panel0 brightness", flush=True)
@@ -102,11 +102,37 @@ def sync():
 
 sync()
 # Every write to a backlight's brightness sends a "change" uevent; panel state
-# changes (fold/unfold, screen on/off) send them too.
+# changes (screen on/off) send them too. Folding and unfolding are followed on
+# the lid switch: the panel that comes into use is powered on a moment later
+# (felix-panel-power), and a brightness written while it was still off is lost,
+# so it is written again a few times after the switch.
 mon = subprocess.Popen(
     ["udevadm", "monitor", "--udev", "--subsystem-match=backlight"],
-    stdout=subprocess.PIPE, text=True)
-for line in mon.stdout:
-    if "-backlight" in line:
-        sync()
+    stdout=subprocess.PIPE, text=True, bufsize=1)
+os.set_blocking(mon.stdout.fileno(), False)
+RESYNC = (0.3, 1.0, 2.5)    # seconds after a fold/unfold
+pending = []
+while mon.poll() is None:
+    fds = [mon.stdout] + ([lid_fd] if lid_fd >= 0 else [])
+    timeout = max(0.0, pending[0] - time.monotonic()) if pending else None
+    ready = select.select(fds, [], [], timeout)[0]
+    if mon.stdout in ready:
+        for line in mon.stdout:
+            if "-backlight" in line:
+                sync()
+    if lid_fd >= 0 and lid_fd in ready:
+        try:
+            while os.read(lid_fd, 4096):
+                pass
+        except BlockingIOError:
+            pass
+        except OSError:
+            os.close(lid_fd)
+            lid_fd = -1
+        now = time.monotonic()
+        pending = [now + d for d in RESYNC]
+        sync(force=True)
+    if pending and time.monotonic() >= pending[0]:
+        pending.pop(0)
+        sync(force=True)
 raise SystemExit(1)
