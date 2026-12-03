@@ -4,11 +4,13 @@
 # Waze's voice comes out much quieter than music apps, even with every volume
 # at maximum. Waydroid sends Android audio to PulseAudio in more than one
 # stream (music on one, other sounds on another), and the streams carry no
-# name that tells them apart. While Waze is running, this service checks
-# Android's audio focus every POLL seconds; when Waze asks to speak, it raises
-# the Waydroid streams that were idle until then (or new ones) to GAIN percent,
-# leaving the stream that was already playing music alone, and puts them back
-# to 100% when Waze is done. Notifications and other sounds stay normal.
+# name that tells them apart. While Waze is running, this service watches the
+# Waydroid streams in PulseAudio every POLL seconds (cheap). Only when a stream
+# that was idle starts playing does it ask Android (dumpsys audio, expensive)
+# whether Waze holds the audio focus; if so it raises the streams that were
+# idle until then to GAIN percent, leaving the stream that was already playing
+# music alone, and puts them back to 100% when Waze is done. Notifications and
+# other sounds stay normal.
 #
 # GAIN is read from ~phablet/.config/felix/waydroid-nav-voice (a number,
 # default 200; above about 300 the voice starts to distort).
@@ -169,25 +171,36 @@ def main():
                 time.sleep(max(0.1, next_app_check - time.monotonic()))
                 continue
 
-            out = shell.run(FOCUS)
-            if out is None:
-                shell.close(); shell = None
-                next_app_check = 0.0
-                continue
-            speaking = out.strip().splitlines()[-1:] not in ([], ["0"])
             streams = waydroid_streams()
-            if speaking and not boosted:
-                boosted = [i for i in streams if i not in before or not before[i]]
-                if boosted:
-                    g = gain()
-                    set_volume(boosted, g)
-                    log(f"Waze speaking: stream(s) {boosted} raised to {g}%")
-            elif not speaking:
-                if boosted:
+            if boosted:
+                # Waze is speaking: check its focus once a second until it is done.
+                out = shell.run(FOCUS)
+                if out is None:
+                    shell.close(); shell = None
+                    next_app_check = 0.0
+                    continue
+                if out.strip().splitlines()[-1:] in ([], ["0"]):
                     set_volume([i for i in boosted if i in streams], 100)
                     log("Waze done: back to 100%")
                     boosted = []
-                before = streams
+                    before = streams
+                time.sleep(1)
+                continue
+
+            started = [i for i, playing in streams.items() if playing and not before.get(i, False)]
+            if started:
+                out = shell.run(FOCUS)
+                if out is None:
+                    shell.close(); shell = None
+                    next_app_check = 0.0
+                    continue
+                if out.strip().splitlines()[-1:] not in ([], ["0"]):
+                    boosted = started
+                    g = gain()
+                    set_volume(boosted, g)
+                    log(f"Waze speaking: stream(s) {boosted} raised to {g}%")
+                    continue
+            before = streams
             time.sleep(POLL)
     finally:
         if boosted:
