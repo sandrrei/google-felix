@@ -44,7 +44,11 @@ CHAT_APPS = {
     "com.instagram.android", "com.discord", "com.viber.voip",
     "jp.naver.line.android", "com.google.android.apps.messaging",
     "com.microsoft.teams", "ch.threema.app", "eu.siacs.conversations",
-    "com.snapchat.android",
+    "com.snapchat.android", "com.linkedin.android",
+    # Google Play services: Google account notifications ("You have a
+    # notification") such as sign-in prompts. No helper on purpose: they go to
+    # "Waydroid messages", whose entry opens Waydroid, where the prompt waits.
+    "com.google.android.gms",
 }
 
 
@@ -151,23 +155,35 @@ class Bridge:
             return
         # Skip group summaries ("WhatsApp: 3 new messages"): the chats come
         # as their own notifications.
-        if not summary.strip() or summary == app_name:
+        if summary == app_name:
             return
+        # Some notifications have no title or text (Google's sign-in prompt
+        # draws its own view): still keep them, under the app's name.
+        if not summary.strip():
+            summary = app_name or pkg
+            body = body.strip() or "Open Waydroid to respond"
+            info_named = True
+        else:
+            info_named = False
         if len(self.pending) > 50:
             self.pending.clear()
-        self.pending[(msg.get_sender(), msg.get_serial())] = (pkg, app_name, summary, body)
+        self.pending[(msg.get_sender(), msg.get_serial())] = (pkg, app_name, summary, body, info_named)
 
     def post(self, nid, info):
-        pkg, app_name, summary, body = info
+        pkg, app_name, summary, body, named = info
         app = "waydroid." + pkg
         if not os.path.exists(os.path.join(HELPERS, app)):
             app = GENERIC
-            summary = "%s: %s" % (app_name or pkg, summary)
+            if not named:
+                summary = "%s: %s" % (app_name or pkg, summary)
         allow_in_settings(app)
         tag = "wd%d" % nid
         if nid in self.posted:
             self.clear(nid)
-        card = {"summary": summary, "body": body, "popup": False, "persist": True}
+        # Tapping the entry opens the app: Postal dispatches the card's first
+        # action URL (without one, url-dispatcher gets an empty URL and fails).
+        card = {"summary": summary, "body": body, "popup": False, "persist": True,
+                "actions": ["application:///%s.desktop" % app]}
         icon = os.path.join(ICONS, pkg + ".png")
         if os.path.exists(icon):
             card["icon"] = icon
@@ -177,6 +193,7 @@ class Bridge:
         self.postal.Post("_" + app, json.dumps({"notification": note}),
                          dbus_interface="com.lomiri.Postal")
         self.posted[nid] = (app, tag)
+        log("kept %s notification in the messaging menu" % pkg)
 
     def clear(self, nid):
         app, tag = self.posted.pop(nid, (None, None))
