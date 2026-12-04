@@ -94,11 +94,58 @@ def allow_in_settings(app):
         f.write(app + "\n")
 
 
+class UserMetric:
+    """Feed a libusermetrics data source so the Lomiri welcome screen shows
+    "<n> Waydroid messages today". Best-effort: any failure is swallowed so it
+    never affects the notifications."""
+    SVC = "com.lomiri.UserMetrics"
+    MGR = "/com/lomiri/UserMetrics"
+    NAME = "waydroid-messages-received"
+    FORMAT = "<b>%1</b> Waydroid messages today"
+    EMPTY = "No Waydroid messages today"
+    DOMAIN = "felix-waydroid"
+
+    def __init__(self):
+        self.dataset = None
+        self._setup()
+
+    def _setup(self):
+        try:
+            bus = dbus.SystemBus()
+            mgr = dbus.Interface(bus.get_object(self.SVC, self.MGR), self.SVC)
+            mgr.createDataSource(self.NAME, self.FORMAT, self.EMPTY, self.DOMAIN,
+                                 dbus.UInt32(0),
+                                 dbus.Dictionary({"minimum": dbus.Double(0.0)},
+                                                 signature="sv"))
+            user = os.environ.get("USER") or "phablet"
+            ud = dbus.Interface(bus.get_object(self.SVC, mgr.createUserData(user)),
+                                "com.lomiri.usermetrics.UserData")
+            dsp = ud.createDataSet(self.NAME)
+            self.dataset = dbus.Interface(bus.get_object(self.SVC, dsp),
+                                          "com.lomiri.usermetrics.DataSet")
+            log("usermetrics: Waydroid message counter ready")
+        except Exception as e:
+            self.dataset = None
+            log("usermetrics counter unavailable (%s)" % e)
+
+    def increment(self, n=1):
+        if self.dataset is None:
+            self._setup()
+        if self.dataset is None:
+            return
+        try:
+            self.dataset.increment(dbus.Double(float(n)))
+        except Exception as e:
+            log("usermetrics increment failed (%s)" % e)
+            self.dataset = None
+
+
 class Bridge:
     def __init__(self):
         self.bus = dbus.SessionBus()
         self.postal = self.bus.get_object("com.lomiri.Postal", "/com/lomiri/Postal/_")
         self.apps, self.sound, self.vibrate = read_config()
+        self.metric = UserMetric()
         self.pending = {}   # (sender, serial) -> notification fields
         self.posted = {}    # notification id -> (postal app, tag)
         self.waydroid = set()  # bus names that sent Waydroid notifications
@@ -178,6 +225,7 @@ class Bridge:
                 summary = "%s: %s" % (app_name or pkg, summary)
         allow_in_settings(app)
         tag = "wd%d" % nid
+        is_new = nid not in self.posted
         if nid in self.posted:
             self.clear(nid)
         # Tapping the entry opens the app: Postal dispatches the card's first
@@ -194,6 +242,9 @@ class Bridge:
                          dbus_interface="com.lomiri.Postal")
         self.posted[nid] = (app, tag)
         log("kept %s notification in the messaging menu" % pkg)
+        # Count it on the welcome screen (not Google sign-in prompts).
+        if is_new and pkg != "com.google.android.gms":
+            self.metric.increment()
 
     def clear(self, nid):
         app, tag = self.posted.pop(nid, (None, None))
