@@ -1,0 +1,8 @@
+[Unit]
+Description=Felix: refresh Waydroid Play Integrity fingerprint
+After=network-online.target lxc-android-config.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-pif-refresh

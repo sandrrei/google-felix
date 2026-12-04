@@ -1,0 +1,10 @@
+[Unit]
+Description=Felix: weekly Waydroid Play Integrity fingerprint refresh
+
+[Timer]
+OnCalendar=Sun 04:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

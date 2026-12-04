@@ -1,0 +1,72 @@
+#!/bin/sh
+# felix-pif-refresh — refresh the Play Integrity Fix fingerprint in Waydroid.
+#
+# The shipped pif.(json|prop) is a Pixel 6a Canary fingerprint that Google
+# rotates every few weeks. When it expires, apps that check device integrity
+# (e.g. gov.pt) start failing again. This runs the module's autopif to fetch a
+# fresh fingerprint, validates it before keeping it, and — only if it actually
+# changed — stops the Waydroid session so the new fingerprint loads on next open.
+#
+# Opt-in: enabled by `felix-waydroid-magisk enable` through
+# felix-pif-refresh.timer (weekly). Safe to run by hand:
+#     sudo felix-pif-refresh --now
+# Run as root. See docs/09-waydroid-magisk.md.
+set -u
+
+MODDIR=/data/adb/modules/playintegrityfix
+STARTED_CONTAINER=0
+
+log() { echo "felix-pif-refresh: $*"; }
+wd_sh() { waydroid shell -- su -c "$1" 2>/dev/null; }
+
+# Need the container reachable to shell in. If it is down (e.g. 4am), bring it
+# up just for the refresh and stop it again afterwards.
+if ! waydroid shell -- true >/dev/null 2>&1; then
+    if systemctl start waydroid-container 2>/dev/null; then
+        STARTED_CONTAINER=1
+        i=0
+        while [ "$i" -lt 15 ] && ! waydroid shell -- true >/dev/null 2>&1; do
+            sleep 2; i=$((i + 1))
+        done
+    fi
+fi
+if ! waydroid shell -- true >/dev/null 2>&1; then
+    log "Waydroid container not reachable; skipping this run"
+    exit 0
+fi
+
+finish() {
+    [ "$STARTED_CONTAINER" = 1 ] && systemctl stop waydroid-container 2>/dev/null || true
+}
+
+if ! wd_sh "test -f $MODDIR/autopif.sh"; then
+    log "Play Integrity Fix / autopif not found (is Magisk enabled?)"
+    finish; exit 1
+fi
+
+BEFORE=$(wd_sh "cat $MODDIR/pif.json $MODDIR/pif.prop 2>/dev/null | md5sum" | awk '{print $1}')
+wd_sh "cp -f $MODDIR/pif.json $MODDIR/pif.json.bak 2>/dev/null; cp -f $MODDIR/pif.prop $MODDIR/pif.prop.bak 2>/dev/null; true"
+
+log "refreshing fingerprint via autopif"
+wd_sh "sh $MODDIR/autopif.sh" >/dev/null 2>&1
+
+# Validate: at least one fingerprint file must be non-empty and name a fingerprint.
+VALID=$(wd_sh "grep -li fingerprint $MODDIR/pif.json $MODDIR/pif.prop 2>/dev/null | head -n1")
+if [ -z "$VALID" ]; then
+    log "new fingerprint looks invalid; restoring the previous one"
+    wd_sh "cp -f $MODDIR/pif.json.bak $MODDIR/pif.json 2>/dev/null; cp -f $MODDIR/pif.prop.bak $MODDIR/pif.prop 2>/dev/null; true"
+    finish; exit 1
+fi
+
+AFTER=$(wd_sh "cat $MODDIR/pif.json $MODDIR/pif.prop 2>/dev/null | md5sum" | awk '{print $1}')
+
+if [ "$BEFORE" = "$AFTER" ] && [ "${1:-}" != "--now" ]; then
+    log "fingerprint unchanged; nothing to do"
+    finish; exit 0
+fi
+
+log "fingerprint updated; stopping session so it loads on next open"
+waydroid session stop >/dev/null 2>&1 || true
+finish
+log "done"
+exit 0

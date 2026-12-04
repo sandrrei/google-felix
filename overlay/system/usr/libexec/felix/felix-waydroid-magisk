@@ -57,15 +57,19 @@ cmd_enable() {
     wd_sh magisk --sqlite "REPLACE INTO settings (key,value) VALUES('zygisk',1)" >/dev/null
     wd_sh magisk --sqlite "REPLACE INTO settings (key,value) VALUES('denylist',1)" >/dev/null
     echo "Zygisk + Enforce DenyList set."
+    if systemctl enable --now felix-pif-refresh.timer 2>/dev/null; then
+        echo "Weekly fingerprint auto-refresh enabled (felix-pif-refresh.timer)."
+    fi
     echo
     echo "Restart Waydroid to apply. Then, in the Magisk app:"
     echo "  Configure DenyList -> tick the app(s) you need (all processes)."
-    echo "If integrity fails later, refresh the fingerprint:"
-    echo "  sudo waydroid shell -- sh /data/adb/modules/playintegrityfix/autopif.sh"
+    echo "The fingerprint refreshes itself weekly. To force it now:"
+    echo "  sudo felix-pif-refresh --now"
 }
 
 cmd_disable() {
     need_root
+    systemctl disable --now felix-pif-refresh.timer 2>/dev/null || true
     waydroid session stop 2>/dev/null || true
     rm -rf "$OV/system/etc/felix-magisk" "$OV/system/etc/init/felix-magisk.rc"
     echo "Magisk overlay removed. Reopen Waydroid — it runs clean again."
@@ -90,6 +94,11 @@ cmd_status() {
         fi
     else
         echo "waydroid: not running"
+    fi
+    if systemctl is-enabled felix-pif-refresh.timer >/dev/null 2>&1; then
+        echo "autopif:  weekly refresh enabled"
+    else
+        echo "autopif:  weekly refresh off"
     fi
 }
 
