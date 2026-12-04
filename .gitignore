@@ -7,3 +7,6 @@ build-*.log
 out-before-*/
 __pycache__/
 __pycache__/
+
+# Magisk/PIF payload for felix-waydroid-magisk: binaries, assembled by make-payload.sh, not for git
+overlay/system/usr/share/felix/waydroid-magisk/
