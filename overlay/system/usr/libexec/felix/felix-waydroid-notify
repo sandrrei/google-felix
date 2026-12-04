@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+# Felix: keep Waydroid chat notifications in the Lomiri messaging menu.
+#
+# With persist.waydroid.forward_notifications=true, Waydroid forwards each
+# Android notification to Lomiri (org.freedesktop.Notifications). Lomiri shows
+# it as a bubble that disappears after a few seconds, so a message that arrives
+# while nobody looks at the phone is easy to miss. Lomiri keeps notifications
+# in the messaging menu (the envelope) only when they come through Postal.
+#
+# This user service watches the session bus for Waydroid's Notify calls. For
+# chat apps it posts the same title and text to Postal under the app's legacy
+# id (_waydroid.<package>, the desktop file Waydroid creates for the app), so
+# the message stays in the menu, the phone vibrates, and tapping it opens the
+# app. When Android removes the notification (the chat was read or dismissed
+# on the Android side), Waydroid closes the bubble and this service removes the
+# entry from the menu.
+#
+# Postal runs a "push helper" for every legacy app; the image ships a
+# pass-through helper under /usr/lib/lomiri-push-service/legacy-helpers/ for
+# common chat apps. Chat apps without a helper (added in the config) are posted
+# as "waydroid.felix-messages".
+#
+# Config: ~/.config/felix/waydroid-notify (key=value)
+#   apps=pkg1,pkg2      extra chat apps (packages) to keep in the menu
+#   sound=0|1           Postal sound (default 0: the Android app plays its own)
+#   vibrate=0|1         vibrate (default 1)
+import json, os, subprocess, sys
+
+import dbus
+import dbus.mainloop.glib
+from gi.repository import Gio, GLib
+
+NOTIF = "org.freedesktop.Notifications"
+HELPERS = "/usr/lib/lomiri-push-service/legacy-helpers"
+GENERIC = "waydroid.felix-messages"
+CONFIG = os.path.expanduser("~/.config/felix/waydroid-notify")
+STATE = os.path.expanduser("~/.local/state/felix/waydroid-notify-allowed")
+ICONS = os.path.expanduser("~/.local/share/waydroid/data/icons")
+
+CHAT_APPS = {
+    "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger",
+    "org.telegram.messenger.web", "org.thunderdog.challegram",
+    "org.thoughtcrime.securesms", "im.vector.app", "com.facebook.orca",
+    "com.instagram.android", "com.discord", "com.viber.voip",
+    "jp.naver.line.android", "com.google.android.apps.messaging",
+    "com.microsoft.teams", "ch.threema.app", "eu.siacs.conversations",
+    "com.snapchat.android",
+}
+
+
+def log(msg):
+    print("felix-waydroid-notify: " + msg, flush=True)
+
+
+def read_config():
+    cfg = {"apps": "", "sound": "0", "vibrate": "1"}
+    try:
+        with open(CONFIG) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    cfg[k.strip()] = v.strip()
+    except FileNotFoundError:
+        pass
+    apps = set(CHAT_APPS)
+    apps.update(a.strip() for a in cfg["apps"].split(",") if a.strip())
+    return apps, cfg["sound"] == "1", cfg["vibrate"] != "0"
+
+
+def allow_in_settings(app):
+    """Add dpkg/<app>/0 to Lomiri's notification apps once. After that the
+    user can switch it off in System Settings > Notifications and we leave
+    it alone."""
+    try:
+        with open(STATE) as f:
+            done = set(f.read().split())
+    except FileNotFoundError:
+        done = set()
+    if app in done:
+        return
+    entry = "dpkg/%s/0" % app
+    s = Gio.Settings.new("com.lomiri.notifications.settings.applications")
+    apps = s.get_strv("applications")
+    if entry not in apps:
+        s.set_strv("applications", apps + [entry])
+        log("allowed %s in notification settings" % app)
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "a") as f:
+        f.write(app + "\n")
+
+
+class Bridge:
+    def __init__(self):
+        self.bus = dbus.SessionBus()
+        self.postal = self.bus.get_object("com.lomiri.Postal", "/com/lomiri/Postal/_")
+        self.apps, self.sound, self.vibrate = read_config()
+        self.pending = {}   # (sender, serial) -> notification fields
+        self.posted = {}    # notification id -> (postal app, tag)
+        self.waydroid = set()  # bus names that sent Waydroid notifications
+
+        owner = self.bus.get_name_owner(NOTIF)
+        self.bus.add_signal_receiver(self.owner_changed, "NameOwnerChanged",
+                                     "org.freedesktop.DBus", arg0=NOTIF)
+        self.mon = dbus.SessionBus(private=True)
+        rules = [
+            "type='method_call',interface='%s',member='Notify'" % NOTIF,
+            "type='method_call',interface='%s',member='CloseNotification'" % NOTIF,
+            "type='method_return',sender='%s'" % owner,
+        ]
+        self.mon.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                               "org.freedesktop.DBus.Monitoring", "BecomeMonitor",
+                               "asu", (rules, dbus.UInt32(0)))
+        self.mon.add_message_filter(self.on_message)
+        log("watching Waydroid notifications (%d chat apps)" % len(self.apps))
+
+    def owner_changed(self, name, old, new):
+        # Lomiri restarted: the monitor rules name the old server. Restart.
+        log("notification server changed, restarting")
+        os._exit(0)
+
+    def on_message(self, conn, msg):
+        try:
+            t = msg.get_type()
+            if t == 1:  # method call
+                if msg.get_member() == "Notify":
+                    self.on_notify(msg)
+                elif msg.get_member() == "CloseNotification":
+                    if msg.get_sender() in self.waydroid:
+                        self.clear(int(msg.get_args_list()[0]))
+            elif t == 2:  # method return
+                info = self.pending.pop((msg.get_destination(), msg.get_reply_serial()), None)
+                if info is not None:
+                    args = msg.get_args_list()
+                    if args and int(args[0]) != 0:
+                        self.post(int(args[0]), info)
+        except Exception as e:
+            log("error: %s" % e)
+
+    def on_notify(self, msg):
+        args = msg.get_args_list()
+        if len(args) < 7:
+            return
+        entry = str(args[6].get("desktop-entry", ""))
+        if not entry.startswith("waydroid."):
+            return
+        self.waydroid.add(msg.get_sender())
+        pkg = entry[len("waydroid."):]
+        app_name, summary, body = str(args[0]), str(args[3]), str(args[4])
+        if pkg not in self.apps:
+            return
+        # Skip group summaries ("WhatsApp: 3 new messages"): the chats come
+        # as their own notifications.
+        if not summary.strip() or summary == app_name:
+            return
+        if len(self.pending) > 50:
+            self.pending.clear()
+        self.pending[(msg.get_sender(), msg.get_serial())] = (pkg, app_name, summary, body)
+
+    def post(self, nid, info):
+        pkg, app_name, summary, body = info
+        app = "waydroid." + pkg
+        if not os.path.exists(os.path.join(HELPERS, app)):
+            app = GENERIC
+            summary = "%s: %s" % (app_name or pkg, summary)
+        allow_in_settings(app)
+        tag = "wd%d" % nid
+        if nid in self.posted:
+            self.clear(nid)
+        card = {"summary": summary, "body": body, "popup": False, "persist": True}
+        icon = os.path.join(ICONS, pkg + ".png")
+        if os.path.exists(icon):
+            card["icon"] = icon
+        note = {"tag": tag, "card": card, "sound": self.sound}
+        if self.vibrate:
+            note["vibrate"] = {"pattern": [150, 100, 150]}
+        self.postal.Post("_" + app, json.dumps({"notification": note}),
+                         dbus_interface="com.lomiri.Postal")
+        self.posted[nid] = (app, tag)
+
+    def clear(self, nid):
+        app, tag = self.posted.pop(nid, (None, None))
+        if app is None:
+            return
+        try:
+            self.postal.ClearPersistent("_" + app, dbus.Array([tag], signature="s"),
+                                        dbus_interface="com.lomiri.Postal")
+        except dbus.DBusException:
+            # Older Postal takes the tags as separate string arguments.
+            self.postal.ClearPersistent("_" + app, tag, dbus_interface="com.lomiri.Postal")
+
+
+def enable_forwarding():
+    """Waydroid only forwards notifications with this Android property set.
+    It is persistent, so this only matters after a reinstall."""
+    try:
+        out = subprocess.run(["waydroid", "prop", "get", "persist.waydroid.forward_notifications"],
+                             capture_output=True, text=True, timeout=20).stdout.strip()
+        if out and out != "true":
+            subprocess.run(["waydroid", "prop", "set", "persist.waydroid.forward_notifications", "true"],
+                           timeout=20)
+            log("enabled persist.waydroid.forward_notifications (restart Waydroid to apply)")
+    except Exception:
+        pass
+
+
+def main():
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    enable_forwarding()
+    Bridge()
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

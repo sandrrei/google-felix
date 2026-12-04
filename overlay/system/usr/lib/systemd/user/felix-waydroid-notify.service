@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: keep Waydroid chat notifications in the messaging menu
+After=lomiri-push-service.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-notify
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Waydroid messages
+Comment=Chat notifications from Android apps without their own menu entry
+Exec=waydroid show-full-ui
+Icon=waydroid
+NoDisplay=true
