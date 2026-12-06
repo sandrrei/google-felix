@@ -1,0 +1,140 @@
+#!/usr/bin/python3
+# Felix: install Waydroid (Android 16) on the Pixel Fold port, for users who
+# want it. The Ubuntu Touch image ships without the Android images (1.5 GB);
+# this downloads them, checks them and runs `waydroid init`.
+#
+#   felix-waydroid-setup              download from the port's public share
+#   felix-waydroid-setup DIR          use system.img, vendor.img and SHA256SUMS
+#                                     already copied to DIR (no download)
+#   felix-waydroid-setup --force ...  reinstall over an existing Waydroid
+#                                     (WARNING: wipes the Android apps and data)
+#
+# The images are LineageOS 23.2 for Waydroid with the felix patches (host GPU,
+# camera provider), without Google apps. They go to ~/waydroid-images, which
+# /etc/waydroid-extra/images points to (Waydroid's "preinstalled images"
+# folder, so `waydroid init` never downloads other images over them).
+import hashlib, os, shutil, subprocess, sys, urllib.request
+
+SHARE = "https://nextcloud.srei.duckdns.org/s/tHwJNt5PYBr5JoT"
+SUBDIR = "/waydroid"
+FILES = ("system.img", "vendor.img")
+HOME = os.path.expanduser("~")
+DEST = os.path.join(HOME, "waydroid-images")
+LINK = "/etc/waydroid-extra/images"
+CFG = "/var/lib/waydroid/waydroid.cfg"
+
+
+def say(msg):
+    print("felix-waydroid-setup: " + msg, flush=True)
+
+
+def die(msg):
+    say("ERROR: " + msg)
+    sys.exit(1)
+
+
+def url(name):
+    return f"{SHARE}/download?path={SUBDIR}&files={name}"
+
+
+def download(name, target):
+    part = target + ".part"
+    say(f"downloading {name} ...")
+    with urllib.request.urlopen(url(name), timeout=60) as r, open(part, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, last = 0, -1
+        while True:
+            chunk = r.read(1 << 20)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if total:
+                pct = done * 100 // total
+                if pct != last and pct % 5 == 0:
+                    print(f"  {name}: {pct}% ({done >> 20} of {total >> 20} MB)", flush=True)
+                    last = pct
+    os.replace(part, target)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_sums(path):
+    sums = {}
+    with open(path) as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) == 2:
+                sums[parts[1].lstrip("*")] = parts[0]
+    return sums
+
+
+def main():
+    args = sys.argv[1:]
+    force = "--force" in args
+    args = [a for a in args if a != "--force"]
+    src = args[0] if args else None
+
+    if os.geteuid() == 0:
+        die("run it as phablet, not with sudo (it asks for your passcode when needed)")
+    if os.path.exists(CFG) and not force:
+        die("Waydroid is already installed. To reinstall it (this WIPES the Android "
+            "apps and their data) run: felix-waydroid-setup --force")
+
+    need = 1600 << 20
+    if shutil.disk_usage(HOME).free < need:
+        die("not enough free space in your home folder (about 1.6 GB is needed)")
+
+    os.makedirs(DEST, exist_ok=True)
+    sums_path = os.path.join(DEST, "SHA256SUMS")
+    try:
+        if src:
+            say(f"using the images in {src}")
+            shutil.copyfile(os.path.join(src, "SHA256SUMS"), sums_path)
+            for name in FILES:
+                say(f"copying {name} ...")
+                shutil.copyfile(os.path.join(src, name), os.path.join(DEST, name))
+        else:
+            with urllib.request.urlopen(url("SHA256SUMS"), timeout=60) as r:
+                open(sums_path, "wb").write(r.read())
+            for name in FILES:
+                download(name, os.path.join(DEST, name))
+    except (OSError, ValueError) as e:
+        die(f"could not get the images: {e}")
+
+    sums = read_sums(sums_path)
+    for name in FILES:
+        say(f"checking {name} ...")
+        if sums.get(name) != sha256(os.path.join(DEST, name)):
+            die(f"{name} is damaged (checksum mismatch): run felix-waydroid-setup again")
+    say("images OK")
+
+    if os.path.realpath(LINK) != os.path.realpath(DEST):
+        say(f"linking {LINK} -> {DEST} (asks for your passcode)")
+        r = subprocess.run(["sudo", "sh", "-c",
+                            "mount -o remount,rw / && mkdir -p /etc/waydroid-extra && "
+                            f"ln -sfn {DEST} {LINK}; rc=$?; mount -o remount,ro /; exit $rc"])
+        if r.returncode:
+            die("could not create the link")
+
+    say("setting up Waydroid (asks for your passcode; takes a minute) ...")
+    cmd = ["sudo", "waydroid", "init", "-f"]
+    if subprocess.run(cmd).returncode:
+        die("waydroid init failed; see /var/lib/waydroid/waydroid.log")
+
+    say("done. Open Waydroid from the app drawer; the first start takes a while.")
+    say("Optional extras (your own choice and responsibility):")
+    print("  - Google Play is not included. See the port's README (Waydroid section)\n"
+          "    for how to add it yourself.\n"
+          "  - Apps that check device integrity: felix-waydroid-magisk (docs/09).\n"
+          "  - Apps kept running with the screen off: felix-waydroid-apps", flush=True)
+
+
+if __name__ == "__main__":
+    main()
