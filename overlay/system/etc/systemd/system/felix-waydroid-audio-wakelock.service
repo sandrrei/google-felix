@@ -1,0 +1,12 @@
+[Unit]
+Description=Felix: keep the phone awake while Waydroid is playing sound
+After=waydroid-container.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-audio-wakelock
+ExecStopPost=/bin/sh -c 'echo felix-waydroid-audio > /sys/power/wake_unlock 2>/dev/null || true'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

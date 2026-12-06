@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+# Felix: keep the phone awake while Waydroid is playing sound.
+#
+# Android apps in Waydroid (a radio, a podcast, Waze speaking) hold their
+# wakelocks inside the container, which the host never sees. With the screen
+# off the host then suspends every few seconds and the sound keeps cutting out.
+# This service watches Waydroid's streams in PulseAudio and holds a host
+# wakelock (/sys/power/wake_lock) while any of them is playing. It lets go
+# HOLD seconds after the last one stops, so short gaps don't let it suspend.
+#
+# It follows PulseAudio's events (pactl subscribe), so it costs nothing while
+# nothing changes; a slow poll catches anything an event may have missed.
+import json, os, pwd, select, subprocess, time
+
+USER = "phablet"
+LOCK = "felix-waydroid-audio"
+HOLD = 15          # seconds to keep the wakelock after the sound stops
+POLL = 30          # fallback check
+pw = pwd.getpwnam(USER)
+PA_ENV = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir,
+          "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}"}
+AS_USER = ["setpriv", f"--reuid={pw.pw_uid}", f"--regid={pw.pw_gid}", "--init-groups"]
+
+
+def log(msg):
+    print("felix-waydroid-audio-wakelock: " + msg, flush=True)
+
+
+def pactl(*args):
+    try:
+        return subprocess.run(AS_USER + ["pactl", *args], env=PA_ENV,
+                              capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return ""
+
+
+def waydroid_playing():
+    try:
+        inputs = json.loads(pactl("-f", "json", "list", "sink-inputs") or "[]")
+    except ValueError:
+        return False
+    for i in inputs:
+        props = i.get("properties", {})
+        if ("waydroid" in props.get("module-stream-restore.id", "").lower()
+                or props.get("application.name") == "Waydroid") \
+                and not i.get("corked", False) \
+                and int(i.get("buffer_latency_usec", 0) or 0) > 0:
+            return True
+    return False
+
+
+def set_lock(on):
+    path = "/sys/power/wake_lock" if on else "/sys/power/wake_unlock"
+    try:
+        with open(path, "w") as f:
+            f.write(LOCK)
+        log("wakelock " + ("held: Waydroid is playing sound" if on else "released"))
+    except OSError as e:
+        if not (not on and e.errno == 22):  # unlocking a lock that isn't held: fine
+            log(f"{path}: {e}")
+
+
+def main():
+    held, last_playing = False, 0.0
+    set_lock(False)  # in case an earlier run left it held
+    while True:
+        sub = subprocess.Popen(AS_USER + ["pactl", "subscribe"], env=PA_ENV,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            while True:
+                timeout = HOLD if held else POLL
+                r, _, _ = select.select([sub.stdout], [], [], timeout)
+                if r:
+                    line = sub.stdout.readline()
+                    if not line:
+                        break  # PulseAudio went away: resubscribe
+                    if "sink-input" not in line:
+                        continue
+                now = time.monotonic()
+                if waydroid_playing():
+                    last_playing = now
+                    if not held:
+                        set_lock(True)
+                        held = True
+                elif held and now - last_playing >= HOLD:
+                    set_lock(False)
+                    held = False
+        finally:
+            sub.kill()
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()
