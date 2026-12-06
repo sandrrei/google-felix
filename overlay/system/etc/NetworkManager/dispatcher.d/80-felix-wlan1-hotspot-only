@@ -1,0 +1,38 @@
+#!/bin/sh
+# felix: wlan1 is the hotspot interface (wifi.tethering.interface=wlan1): it is
+# the only one that can run an access point while wlan0 stays connected, so
+# NetworkManager has to manage it. The network indicator then also lists the
+# Wi-Fi networks under wlan1, and picking one there connects it on wlan1 as
+# well: the phone ends up on two access points at once, stuck to both, and the
+# indicator may create a duplicate profile ("Name 1") for it.
+#
+# When a client (non-AP) Wi-Fi connection comes up on wlan1, move it to wlan0:
+# take wlan1 down and bring the connection up on wlan0. A duplicate profile
+# made for wlan1 is deleted and the original one, with the same SSID, is used.
+# Profiles are never tied to an interface, so no password is asked again.
+# The hotspot itself (mode "ap") is left alone.
+[ "$1" = "wlan1" ] || exit 0
+[ "$2" = "up" ] || exit 0
+[ -n "$CONNECTION_UUID" ] || exit 0
+mode=$(nmcli -g 802-11-wireless.mode connection show uuid "$CONNECTION_UUID" 2>/dev/null)
+[ "$mode" = "ap" ] && exit 0
+
+ssid=$(nmcli -g 802-11-wireless.ssid connection show uuid "$CONNECTION_UUID" 2>/dev/null)
+use=$CONNECTION_UUID
+# A duplicate is named "<original name> <number>"; prefer the original profile
+# for the same SSID if there is one.
+base=$(printf '%s' "$CONNECTION_ID" | sed -n 's/^\(.*\) [0-9][0-9]*$/\1/p')
+if [ -n "$base" ]; then
+    orig=$(nmcli -t -f NAME,UUID connection show | awk -F: -v n="$base" '$1 == n { print $2; exit }')
+    if [ -n "$orig" ] && [ "$(nmcli -g 802-11-wireless.ssid connection show uuid "$orig" 2>/dev/null)" = "$ssid" ]; then
+        use=$orig
+    fi
+fi
+
+logger -t felix-wifi "client connection '$CONNECTION_ID' came up on wlan1; moving it to wlan0"
+nmcli device disconnect wlan1
+if [ "$use" != "$CONNECTION_UUID" ]; then
+    logger -t felix-wifi "deleting duplicate profile '$CONNECTION_ID'"
+    nmcli connection delete uuid "$CONNECTION_UUID"
+fi
+nmcli connection up uuid "$use" ifname wlan0
