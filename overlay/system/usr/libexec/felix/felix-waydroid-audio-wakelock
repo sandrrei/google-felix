@@ -9,13 +9,14 @@
 # HOLD seconds after the last one stops, so short gaps don't let it suspend.
 #
 # It follows PulseAudio's events (pactl subscribe), so it costs nothing while
-# nothing changes; a slow poll catches anything an event may have missed.
+# nothing changes; a poll every POLL seconds catches anything an event may have
+# missed, and it checks at once when it starts.
 import json, os, pwd, select, subprocess, time
 
 USER = "phablet"
 LOCK = "felix-waydroid-audio"
 HOLD = 15          # seconds to keep the wakelock after the sound stops
-POLL = 30          # fallback check
+POLL = 10          # fallback check
 pw = pwd.getpwnam(USER)
 PA_ENV = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir,
           "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}"}
@@ -66,9 +67,11 @@ def main():
     while True:
         sub = subprocess.Popen(AS_USER + ["pactl", "subscribe"], env=PA_ENV,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        first = True  # check at once: sound may already be playing (service restart)
         try:
             while True:
-                timeout = HOLD if held else POLL
+                timeout = 0 if first else (HOLD if held else POLL)
+                first = False
                 r, _, _ = select.select([sub.stdout], [], [], timeout)
                 if r:
                     line = sub.stdout.readline()
