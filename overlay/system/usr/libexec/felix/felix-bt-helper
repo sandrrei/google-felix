@@ -1,0 +1,115 @@
+#!/bin/sh
+# felix-bt-helper - Bluetooth workarounds for Ubuntu Touch on Google Pixel Fold (felix)
+#
+# 1. Firmware recovery: turning Bluetooth off in Ubuntu Touch blocks the
+#    nitrous_bluetooth rfkill, which cuts power to the BCM chip. When it is
+#    unblocked again the chip has no firmware (HCI Reset times out, -110) and
+#    the adapter falls back to "off". If the adapter is still unpowered a few
+#    seconds after an unblock, restart bluebinder so the HAL (bcmbtlinux)
+#    reloads BCM.hcd, then power the adapter on.
+#    A software power-off can leave the chip in the same state, so a failed
+#    power-on ("Failed to set mode" from bluetoothd) triggers the same recovery.
+#    The Android HAL itself toggles this rfkill while starting, so a lock, a
+#    30 s cooldown and at most 3 attempts in a row prevent a restart loop.
+#
+# 2. Car audio: some car head units connect Handsfree first, open A2DP and
+#    close it again, leaving no audio sink. When a device that offers
+#    "Audio Sink" connects, (re)connect the A2DP profile after a short delay.
+
+A2DP_SINK=0000110b-0000-1000-8000-00805f9b34fb
+LOCK=/run/felix-bt-helper.lock
+STAMP=/run/felix-bt-helper.last
+COOLDOWN=30
+MAX_TRIES=3
+TRIES=/run/felix-bt-helper.tries
+
+log() { logger -t felix-bt-helper "$*"; }
+
+recover_power() {
+    mkdir "$LOCK" 2>/dev/null || return 0
+    sleep 3
+    if bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
+        rmdir "$LOCK"; return 0
+    fi
+    now=$(date +%s)
+    last=$(cat "$STAMP" 2>/dev/null || echo 0)
+    wait_s=$((COOLDOWN - (now - last)))
+    if [ "$wait_s" -gt 0 ]; then
+        # Too soon after the last recovery: wait out the cooldown instead of
+        # dropping the request, then check again.
+        log "recovery requested ($1) during cooldown; retrying in ${wait_s}s"
+        sleep "$wait_s"
+        if bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
+            rmdir "$LOCK"; return 0
+        fi
+        now=$(date +%s)
+    fi
+    tries=$(cat "$TRIES" 2>/dev/null || echo 0)
+    if [ "$tries" -ge "$MAX_TRIES" ]; then
+        log "giving up after $tries failed recoveries (toggle Bluetooth to retry)"
+        rmdir "$LOCK"; return 0
+    fi
+    echo "$now" > "$STAMP"
+    echo $((tries + 1)) > "$TRIES"
+    log "adapter not powered ($1); restarting bluebinder"
+    systemctl restart bluebinder
+    sleep 4
+    if bluetoothctl power on >/dev/null 2>&1; then
+        log "adapter powered on"
+        echo 0 > "$TRIES"
+    else
+        log "power on still failing"
+    fi
+    rmdir "$LOCK"
+}
+
+watch_rfkill() {
+    # Only react to state changes (op 2) of Bluetooth rfkill devices (type 2)
+    # that become unblocked (soft 0). Initial "add" events (op 0) are ignored.
+    rfkill event | while read -r line; do
+        case "$line" in
+            *"type 2 op 2 soft 0"*) echo 0 > "$TRIES"; recover_power "rfkill unblock" & ;;
+        esac
+    done
+}
+
+watch_a2dp() {
+    dbus-monitor --system "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Device1'" 2>/dev/null |
+    awk '
+        /^signal/ {
+            path = ""; want = 0
+            if (match($0, /path=[^;]+/)) path = substr($0, RSTART + 5, RLENGTH - 5)
+            next
+        }
+        /string "Connected"/ { want = 1; next }
+        want && /boolean true/  { if (path != "") { print path; fflush() } want = 0 }
+        want && /boolean false/ { want = 0 }
+    ' |
+    while read -r path; do
+        mac=$(echo "${path##*/dev_}" | tr '_' ':')
+        (
+            sleep 5
+            if bluetoothctl info "$mac" 2>/dev/null | grep -qi "$A2DP_SINK"; then
+                log "audio sink $mac connected; ensuring A2DP profile"
+                bluetoothctl connect "$mac" "$A2DP_SINK" >/dev/null 2>&1
+            fi
+        ) &
+    done
+}
+
+watch_failures() {
+    # Any power-off, even a software one, can leave the chip without firmware;
+    # the next power-on then fails in bluetoothd with "Failed to set mode".
+    journalctl -f -n 0 -o cat -u bluetooth 2>/dev/null |
+    while read -r line; do
+        case "$line" in
+            *"Failed to set mode"*) recover_power "power-on failed" & ;;
+        esac
+    done
+}
+
+log "started"
+watch_rfkill &
+watch_failures &
+watch_a2dp &
+wait
