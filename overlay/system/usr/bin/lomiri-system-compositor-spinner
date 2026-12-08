@@ -4,6 +4,11 @@
 # 1840-wide surface covers the cover panel and the logo is off-centre there.
 # Draw only on the panel in use: output 1 = inner, 2 = cover.
 REAL=/usr/libexec/felix/lomiri-system-compositor-spinner.real
+# felix: UBports robot with "Pixel Fold" (/usr/share/felix/boot-logo.png),
+# larger than the default logo and gently "breathing" with the dots
+# (needs the felix spinner build, tools/lsc-spinner; the stock one ignores these).
+export SPINNER_LOGO_GU="${SPINNER_LOGO_GU:-26}"
+export SPINNER_LOGO_BREATHE="${SPINNER_LOGO_BREATHE:-0.04}"
 case "$(/usr/libexec/felix/felix-fold-state 2>/dev/null)" in
     folded) exec "$REAL" -o 2 "$@" ;;
     open)   exec "$REAL" -o 1 "$@" ;;

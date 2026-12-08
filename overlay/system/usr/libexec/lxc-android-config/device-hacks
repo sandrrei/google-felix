@@ -10,17 +10,10 @@ if [ -c /dev/ashmem ] && [ ! -e "/dev/ashmem${BOOT_ID}" ]; then
 fi
 lxc-attach -n android --clear-env -- /system/bin/ln -sf /dev/ashmem "/dev/ashmem${BOOT_ID}"
 
-# Turn off bcmdhd's firmware AP authenticator: it expects the PMK passed down in
-# START_AP, which wpa_supplicant's AP mode never sends, so every WPA2 hotspot fails
-# (and leaves state that breaks the next open one). Latched on first wifi up.
-n=0
-while [ $n -lt 50 ] && ! ls /sys/module/bcmdhd*/parameters/idauth_enable >/dev/null 2>&1; do
-    sleep 0.1
-    n=$((n + 1))
-done
-for f in /sys/module/bcmdhd*/parameters/idauth_enable; do
-    [ -e "$f" ] && echo 0 > "$f"
-done
+# bcmdhd's firmware AP authenticator (breaks WPA2 hotspots) is switched off by
+# 99-felix-bcmdhd.rules when the module loads. It used to be waited for here,
+# up to 5 s, and the module usually loads later: that held lightdm (and the
+# boot logo) back by 5.5 s on every boot.
 
 # Mask system libc++/libdmabufheap with vendor copies so hybris loads libs matching
 # Mali. Without this libGLES_mali.so cannot resolve std::__1::__hash_memory, Mir
