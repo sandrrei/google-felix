@@ -14,6 +14,12 @@
 # On a fold or unfold, the panel that comes into use is turned on at once, but
 # the other one only SETTLE seconds later: turning a panel off while Lomiri
 # (qtmir) is still moving the shell between panels crashed Lomiri.
+#
+# A panel that is turned on shows the system compositor's last frame for it
+# (an old image, turned the wrong way) until Lomiri has drawn on it. So on a
+# fold or unfold its backlight is switched off here; qtmir switches it back on
+# once the shell has drawn on that panel (QTMIR_PANEL_ON_FRAMES). DARK_MS is
+# only a fallback, in case qtmir does not.
 import array, fcntl, os, time
 
 from gi.repository import Gio, GLib
@@ -22,6 +28,9 @@ LSC = "com.lomiri.SystemCompositor.Display"
 PATH = "/com/lomiri/SystemCompositor/Display"
 EVIOCGSW = 0x8002451b   # EVIOCGSW(2): switch states; bit 0 = SW_LID (1 = folded)
 SETTLE = 5              # seconds after a fold/unfold before the unused panel goes off
+DARK_MS = int(os.environ.get("FELIX_PANEL_DARK_MS", "3000"))  # fallback: backlight back on after a switch
+BL_POWER = {"internal": "/sys/class/backlight/panel0-backlight/bl_power",
+            "external": "/sys/class/backlight/panel1-backlight/bl_power"}
 
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 lid_fd = -1
@@ -84,7 +93,39 @@ def lsc(method, what):
         return False
 
 
-def apply(reason):
+def write_str(path, value):
+    try:
+        with open(path, "w") as f:
+            f.write(value)
+        return True
+    except OSError as e:
+        log("cannot write %s: %s" % (path, e))
+        return False
+
+
+dark_generation = 0
+
+
+def keep_dark(output):
+    """Backlight of `output` off now, back on after DARK_MS (unless a newer switch came)."""
+    global dark_generation
+    if DARK_MS <= 0:
+        return
+    dark_generation += 1
+    gen = dark_generation
+    write_str(BL_POWER[output], "4")
+    log("%s panel dark until qtmir has drawn on it" % ("inner" if output == "internal" else "cover"))
+
+    def light():
+        if gen == dark_generation and folded() == (output == "external") \
+                and read_str(BL_POWER[output]) != "0":
+            write_str(BL_POWER[output], "0")
+            log("%s panel lit by the %d ms fallback" % ("inner" if output == "internal" else "cover", DARK_MS))
+        return False
+    GLib.timeout_add(DARK_MS, light)
+
+
+def apply(reason, dark=False):
     is_folded = folded()
     outputs = active_outputs()
     if is_folded is None or outputs is None:
@@ -94,8 +135,16 @@ def apply(reason):
         return                      # screen off: leave it to repowerd
     use, unused = ("external", "internal") if is_folded else ("internal", "external")
     on = {"internal": internal, "external": external}
+    if dark:
+        keep_dark(use)
     if on[use] == 0:
+        t0 = time.monotonic()
         lsc("TurnOn", use)
+        # TurnOn switches the backlight back on, which shows the system
+        # compositor's old frame: switch it off again, unless TurnOn took so
+        # long that qtmir may already have switched it on for the new frames.
+        if dark and time.monotonic() - t0 < 0.8:
+            write_str(BL_POWER[use], "4")
     if on[unused] > 0 and time.monotonic() >= settle_until:
         if lsc("TurnOff", unused):
             log("%s: %s panel off" % (reason, "inner" if unused == "internal" else "cover"))
@@ -125,7 +174,7 @@ def on_lid(fd, condition):
         GLib.timeout_add_seconds(5, find_lid)
         return False
     settle_until = time.monotonic() + SETTLE
-    apply("fold" if folded() else "unfold")      # turns on the panel now in use
+    apply("fold" if folded() else "unfold", dark=True)   # turns on the panel now in use
     GLib.timeout_add(int(SETTLE * 1000) + 200, settled)
     return True
 
