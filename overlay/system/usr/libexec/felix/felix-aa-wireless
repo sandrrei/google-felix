@@ -286,6 +286,15 @@ def connect_hu(ip, port, local_ip, tries=15):
             hu.settimeout(5)
             hu.connect((ip, port))
             hu.settimeout(None)
+            # When the car is switched off the radio and its Wi-Fi vanish
+            # without closing TCP: without keepalive the session stayed
+            # "running" for hours, and the next drive's connection was dropped.
+            # Now a dead link is noticed within ~15 s.
+            hu.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            hu.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 5)
+            hu.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 2)
+            hu.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 3)
+            hu.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT, 15000)
             return hu
         except OSError as e:
             log("TCP to head unit %s:%d failed (%s), retry %d" % (ip, port, e, i + 1))
@@ -384,24 +393,87 @@ def wake_android(args):
         log("could not wake Android: %s" % e)
 
 
-def ensure_hu_server(args):
-    """Start AA's developer head unit server (port 5277) if it is not running.
-    Checked with dumpsys, never by opening 5277 (that starts an AA session)."""
-    if not getattr(args, "start_server", False):
-        return
+def waydroid_running():
     try:
-        r = waydroid("dumpsys", "activity", "services", "com.google.android.projection.gearhead")
-        if "DeveloperHeadUnitNetworkService" in r.stdout:
-            log("head unit server already running")
-            return
-        log("starting Android Auto head unit server in Waydroid")
-        r = waydroid("am", "start-foreground-service", "-n", HU_SERVICE)
-        if r.returncode or "Error" in r.stdout + r.stderr:
-            log("start-foreground-service: %s" % (r.stdout + r.stderr).strip())
-            waydroid("am", "startservice", "-n", HU_SERVICE)
+        r = subprocess.run(["waydroid", "status"], capture_output=True, text=True, timeout=10)
+        return "RUNNING" in r.stdout.split("Session:", 1)[-1].splitlines()[0]
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return False
+
+
+def start_waydroid_session():
+    """Start the Waydroid session for the phone user (after a reboot it only
+    starts when Waydroid is opened). Waits up to 60 s for Android."""
+    import pwd
+    try:
+        pw = pwd.getpwnam("phablet")
+    except KeyError:
+        return False
+    env = dict(os.environ, HOME=pw.pw_dir, XDG_RUNTIME_DIR="/run/user/%d" % pw.pw_uid,
+               WAYLAND_DISPLAY="wayland-0",
+               DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/%d/bus" % pw.pw_uid)
+    log("Waydroid is not running: starting its session")
+    try:
+        subprocess.Popen(["runuser", "-u", "phablet", "--", "waydroid", "session", "start"],
+                         env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        log("could not start Waydroid: %s" % e)
+        return False
+    for _ in range(30):
         time.sleep(2)
+        if waydroid_running():
+            time.sleep(8)       # let Android finish booting its services
+            return True
+    log("Waydroid did not start within 60 s")
+    return False
+
+
+def _ensure_hu_server(args, quiet=False):
+    """Start AA's developer head unit server (port 5277) if it is not running,
+    and check that it really started. Checked with dumpsys, never by opening
+    5277 (that starts an AA session). Starts Waydroid first if needed (not in
+    the quiet check)."""
+    if not getattr(args, "start_server", False):
+        return True
+    if not waydroid_running() and (quiet or not start_waydroid_session()):
+        return False
+
+    def running():
+        r = waydroid("dumpsys", "activity", "services", "com.google.android.projection.gearhead")
+        return "DeveloperHeadUnitNetworkService" in r.stdout
+
+    try:
+        if running():
+            if not quiet:
+                log("head unit server already running")
+            return True
+        log("starting Android Auto head unit server in Waydroid")
+        for attempt in range(3):
+            r = waydroid("am", "start-foreground-service", "-n", HU_SERVICE)
+            if r.returncode or "Error" in r.stdout + r.stderr:
+                log("start-foreground-service: %s" % (r.stdout + r.stderr).strip())
+                waydroid("am", "startservice", "-n", HU_SERVICE)
+            for _ in range(5):
+                time.sleep(1)
+                if running():
+                    log("head unit server running")
+                    return True
+            log("head unit server not running yet (attempt %d)" % (attempt + 1))
+        log("head unit server did not start: open Android Auto once in Waydroid")
+        return False
     except (OSError, subprocess.SubprocessError) as e:
         log("could not start head unit server: %s" % e)
+        return False
+
+
+hu_lock = threading.Lock()
+
+
+def ensure_hu_server(args, quiet=False):
+    # one check at a time: the Bluetooth event and the RFCOMM session both call it
+    with hu_lock:
+        return _ensure_hu_server(args, quiet)
 
 
 def version_reply(args, f):
@@ -417,9 +489,24 @@ def version_reply(args, f):
 
 def session(chan, args):
     if not busy.acquire(blocking=False):
-        log("session already running, dropping new RFCOMM connection")
-        chan.close()
-        return
+        # The head unit only opens a new RFCOMM connection when its previous
+        # session is gone (car switched off and on again), so the session we
+        # still have is stale: end it and take the new one.
+        log("new RFCOMM connection while a session is still marked running: ending the old one")
+        for k in ("hu", "wd"):
+            x = current.get(k)
+            if x:
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        old_chan = current.get("chan")
+        if old_chan is not None and old_chan is not chan:
+            old_chan.close()
+        if not busy.acquire(timeout=15):
+            log("old session did not end, dropping the new RFCOMM connection")
+            chan.close()
+            return
     current["chan"] = chan
     joined = False
     try:
@@ -536,6 +623,32 @@ def run_bluez(args):
         raise
     log("profile %s registered (%s)" % (AA_UUID, "client+server" if args.also_server else "client"))
     state = {"fails": 0, "idle_logged": False}
+
+    def on_device_changed(iface, changed, invalidated, path=None):
+        """The head unit's Bluetooth just connected (car on): get Android Auto
+        ready at once (start Waydroid and the head unit server if needed), in
+        parallel with the RFCOMM handshake. Event-driven: nothing runs while
+        the phone is away from the car."""
+        if iface != "org.bluez.Device1" or not bool(changed.get("Connected", False)):
+            return
+        try:
+            if args.device:
+                if mac(str(path)).upper() != args.device.upper():
+                    return
+            else:
+                props = dbus.Interface(bus.get_object("org.bluez", path),
+                                       "org.freedesktop.DBus.Properties")
+                uuids = [str(u).lower() for u in props.Get("org.bluez.Device1", "UUIDs")]
+                if AA_UUID not in uuids:
+                    return
+        except dbus.exceptions.DBusException:
+            return
+        log("head unit %s connected over Bluetooth: preparing Android Auto" % mac(str(path)))
+        threading.Thread(target=ensure_hu_server, args=(args,), daemon=True).start()
+
+    bus.add_signal_receiver(on_device_changed, dbus_interface="org.freedesktop.DBus.Properties",
+                            signal_name="PropertiesChanged", bus_name="org.bluez",
+                            path_keyword="path")
 
     def find_device():
         """Device path of the head unit: --device, or any connected device
