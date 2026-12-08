@@ -59,7 +59,10 @@
          brightness changes occur in response to an observed change in light level that exceeds the
          hysteresis threshold. -->
     <integer name="config_autoBrightnessBrighteningLightDebounce">1000</integer>
-    <integer name="config_autoBrightnessDarkeningLightDebounce">1000</integer>
+    <!-- felix: 4 s before getting darker (as Android does), so a hand or a
+         passing shadow over the cover's under-display sensor does not dim the
+         screen in sunlight a moment after it got brighter -->
+    <integer name="config_autoBrightnessDarkeningLightDebounce">4000</integer>
 
     <!-- Minimum screen brightness setting allowed by the power manager.
         The user is forbidden from setting the brightness below this level. -->
@@ -84,6 +87,12 @@
          than the size of the config_autoBrightnessLevels array.
          The brightness values must be between 0 and 255 and be non-decreasing.
          This must be overridden in platform specific overlays -->
+    <!-- felix (2026-12-08): values are panel1 backlight units (max 3584, see
+         config_screenBrightnessSettingMaximum). Measured with the cover's
+         under-display sensor: ~1000-2000 lux in the shade outdoors, up to
+         ~100000 lux in direct sun. Outdoor shade is brighter than before, and
+         the maximum (and with it the high brightness mode of
+         felix-brightness-sync, from 3500) is reached from ~6000 lux. -->
     <integer-array name="config_autoBrightnessLcdBacklightValues">
         <item>30</item>
         <item>60</item>
@@ -93,17 +102,20 @@
         <item>330</item>
         <item>450</item>
         <item>600</item>
-        <item>850</item>
-        <item>1150</item>
-        <item>1500</item>
-        <item>1800</item>
-        <item>2100</item>
-        <item>2400</item>
-        <item>2700</item>
+        <item>900</item>
+        <item>1400</item>
+        <item>2000</item>
+        <item>2600</item>
         <item>3000</item>
         <item>3300</item>
         <item>3584</item>
+        <item>3584</item>
+        <item>3584</item>
+        <item>3584</item>
     </integer-array>
 
-    <integer name="config_screenBrightnessSettingMaximum">4095</integer>
+    <!-- felix: the panels' max_brightness is 3584. With 4095 here repowerd
+         scaled every value by 3584/4095, so the top of the curve (3584) only
+         reached 3137 and the high brightness mode never came on. -->
+    <integer name="config_screenBrightnessSettingMaximum">3584</integer>
 </resources>
