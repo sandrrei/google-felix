@@ -1,0 +1,12 @@
+[Unit]
+Description=Felix: camera follows the screen between Ubuntu Touch and Waydroid
+After=waydroid-container.service lomiri-full-greeter.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-camera-follow
+Restart=always
+RestartSec=10
+TimeoutStopSec=25
+
+[Install]
+WantedBy=multi-user.target

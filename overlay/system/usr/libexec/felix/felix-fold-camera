@@ -49,6 +49,7 @@ def android(*args):
                           capture_output=True, text=True, timeout=10)
 
 def wait_for_camera_service():
+    # Halium's media.camera, or Waydroid's when Waydroid has the camera
     while True:
         try:
             r = android("/system/bin/service", "check", "media.camera")
@@ -56,6 +57,8 @@ def wait_for_camera_service():
                 return
         except Exception:
             pass
+        if waydroid_camera_running():
+            return
         time.sleep(2)
 
 def hall_device():
@@ -80,10 +83,43 @@ def notify(closed, quiet=False):
         android("/system/bin/setprop", "aal.camera.capture_orientations." + cam, deg)
     android("/system/bin/setprop", "aal.camera.sensor_mirror", SENSOR_MIRROR[closed])
     state = DEVICE_STATE_FOLDED if closed else DEVICE_STATE_NORMAL
-    r = android("/system/bin/service", "call", "media.camera", TRANSACTION, "i64", str(state))
+    # The camera is either Ubuntu Touch's (Halium camera_service) or
+    # Waydroid's (its cameraserver, see felix-waydroid-camera-follow). Tell
+    # whichever is running: `service call` on a missing service waits for it
+    # forever, and those calls piled up while Waydroid had the camera.
+    out = []
+    if halium_camera_running():
+        r = android("/system/bin/service", "call", "media.camera", TRANSACTION, "i64", str(state))
+        out.append("halium " + r.stdout.strip())
+    if waydroid_camera_running():
+        r = waydroid("/system/bin/service", "call", "media.camera", TRANSACTION, "i64", str(state))
+        out.append("waydroid " + r.stdout.strip())
     if not quiet:
-        print(f"felix-fold-camera: {'folded' if closed else 'open'} -> state {state}: {r.stdout.strip()}",
-              flush=True)
+        print(f"felix-fold-camera: {'folded' if closed else 'open'} -> state {state}: "
+              f"{'; '.join(out) or 'no camera service running'}", flush=True)
+
+
+def halium_camera_running():
+    try:
+        return android("/system/bin/getprop", "init.svc.camera_service").stdout.strip() == "running"
+    except Exception:
+        return False
+
+
+def waydroid(*args):
+    return subprocess.run(["waydroid", "shell", "--"] + list(args),
+                          capture_output=True, text=True, timeout=15)
+
+
+def waydroid_camera_running():
+    try:
+        r = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                           capture_output=True, text=True, timeout=10)
+        if r.stdout.strip() != "RUNNING":
+            return False
+        return waydroid("getprop", "init.svc.cameraserver").stdout.strip() == "running"
+    except Exception:
+        return False
 
 def product_props():
     # The front camera's software JPEG encoder reads the EXIF make and model

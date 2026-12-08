@@ -1,0 +1,192 @@
+#!/usr/bin/python3
+# Felix: the camera follows the screen between Ubuntu Touch and Waydroid.
+#
+# Waydroid's cameraserver shares the host camera provider with Ubuntu Touch
+# and holds it while it runs (see felix-waydroid-camera). This service moves
+# it automatically:
+#   an Ubuntu Touch camera app started (Camera, barcode reader, ...)
+#                          -> camera to Ubuntu Touch (debug.felix.camera=0)
+#   no Ubuntu Touch camera app running, Waydroid running
+#                          -> camera to Waydroid (debug.felix.camera=1)
+# A camera app sent to the background is only suspended by Lomiri (SIGSTOP)
+# and keeps the camera open, so the camera goes back to Waydroid only when the
+# app is closed (Stopped), not when it is Paused. cameraserver lists the
+# cameras once, at start: started while the camera was busy it sees 0 cameras
+# ("Available cameras: 0"), so it is always (re)started after the app closed.
+#   service stop (shutdown) -> camera to Ubuntu Touch, so a camera left open
+#                              in Waydroid cannot wedge the provider
+# Each switch stops one camera service (Halium's camera_service for UT apps or
+# Waydroid's cameraserver), restarts the Pixel camera provider and starts the
+# other one. Waydroid's camera needs the libbinder host thread-pool patch
+# (waydroid-a16 felix-patches 0003) for the provider's callbacks.
+# Lomiri does not report Waydroid's own focus, but `lomiri-app-watch` reports
+# Started/Resumed/Paused/Stopped for Ubuntu Touch apps, which is enough.
+#
+# Ubuntu Touch camera apps: app-id prefixes in
+# ~phablet/.config/felix/ut-camera-apps (one per line); default below.
+import os, pwd, re, select, signal, subprocess, sys, time
+
+USER = "phablet"
+CONF = "/home/phablet/.config/felix/ut-camera-apps"
+DEFAULT_APPS = ["camera.ubports_camera", "barcode-reader", "tagger.mzanetti", "openscan"]
+EVENT = re.compile(r"^(Started|Resumed|Paused|Stopped|Failed):\s+(\S+)")
+POLL = 10
+
+
+def log(msg):
+    print("felix-waydroid-camera-follow: " + msg, flush=True)
+
+
+def camera_apps():
+    try:
+        with open(CONF) as f:
+            apps = [l.split("#", 1)[0].strip() for l in f]
+        apps = [a for a in apps if a]
+        return apps or DEFAULT_APPS
+    except OSError:
+        return DEFAULT_APPS
+
+
+def is_camera_app(appid):
+    return any(appid.startswith(p) for p in camera_apps())
+
+
+def container_running():
+    try:
+        out = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    return out.strip() == "RUNNING"
+
+
+def halium(*cmd):
+    return subprocess.run(["lxc-attach", "-n", "android", "--"] + list(cmd),
+                          capture_output=True, timeout=20)
+
+
+# The Pixel Fold's front camera (id 1) is a logical camera that follows the
+# fold state; a freshly started camera service does not know it and reports
+# camera 1 as absent (~45 s without a front camera in Waydroid). Send it right
+# after a switch (felix-fold-camera keeps it up to date afterwards).
+TRANSACTION_DEVICE_STATE = "21"   # ICameraService.notifyDeviceStateChange, Android 16
+DEVICE_STATE_NORMAL, DEVICE_STATE_FOLDED = 0, 4
+
+
+def lid_closed():
+    import array, fcntl, glob
+    for p in glob.glob("/sys/class/input/event*/device/name"):
+        try:
+            if open(p).read().strip() != "hall effect sensor":
+                continue
+            with open("/dev/input/" + p.split("/")[4], "rb", buffering=0) as f:
+                buf = array.array("B", [0] * 8)
+                fcntl.ioctl(f, 0x80000000 | (len(buf) << 16) | (0x45 << 8) | 0x1b, buf)
+                return bool(buf[0] & 1)
+        except OSError:
+            continue
+    return False
+
+
+def send_fold_state(prefix):
+    state = DEVICE_STATE_FOLDED if lid_closed() else DEVICE_STATE_NORMAL
+    for _ in range(20):                      # wait up to ~10 s for media.camera
+        try:
+            r = subprocess.run(prefix + ["/system/bin/service", "check", "media.camera"],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and "not found" not in r.stdout:
+                subprocess.run(prefix + ["/system/bin/service", "call", "media.camera",
+                                         TRANSACTION_DEVICE_STATE, "i64", str(state)],
+                               capture_output=True, timeout=10)
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    log("media.camera not ready, fold state not sent")
+
+
+def set_camera(on):
+    """Move the camera. The Pixel camera provider takes one camera service at
+    a time: with Halium's camera_service (Ubuntu Touch apps) still attached,
+    Waydroid's cameraserver deadlocked. So stop one side, restart the provider
+    (it forgets the old client), then start the other side."""
+    PROVIDER = "vendor.camera-provider-2-7-google"
+    try:
+        subprocess.run(["waydroid", "shell", "--", "setprop", "debug.felix.camera", "0"],
+                       capture_output=True, timeout=20)
+        if on:
+            halium("setprop", "ctl.stop", "camera_service")
+            halium("setprop", "ctl.restart", PROVIDER)
+            time.sleep(4)
+            subprocess.run(["waydroid", "shell", "--", "setprop", "debug.felix.camera", "1"],
+                           capture_output=True, timeout=20)
+            send_fold_state(["waydroid", "shell", "--"])
+        else:
+            halium("setprop", "ctl.restart", PROVIDER)
+            time.sleep(4)
+            halium("setprop", "ctl.start", "camera_service")
+            send_fold_state(["lxc-attach", "-n", "android", "--"])
+        return True
+    except Exception as e:
+        log("camera switch failed: %s" % e)
+        return False
+
+
+def watcher():
+    pw = pwd.getpwnam(USER)
+    env = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir,
+           "XDG_RUNTIME_DIR": "/run/user/%d" % pw.pw_uid,
+           "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/%d/bus" % pw.pw_uid}
+    return subprocess.Popen(["setpriv", "--reuid=%d" % pw.pw_uid, "--regid=%d" % pw.pw_gid,
+                             "--init-groups", "stdbuf", "-oL", "lomiri-app-watch"], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+
+
+def main():
+    state = {"ut_app": None, "camera": None}   # camera: True = Waydroid, False = UT
+
+    def apply(reason):
+        want = container_running() and state["ut_app"] is None
+        if want != state["camera"]:
+            if set_camera(want) or not want:
+                state["camera"] = want
+                log("camera to %s (%s)" % ("Waydroid" if want else "Ubuntu Touch", reason))
+
+    def stop(*_):
+        set_camera(False)
+        log("stopped: camera to Ubuntu Touch")
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    w = watcher()
+    apply("start")
+    while True:
+        r, _, _ = select.select([w.stdout], [], [], POLL)
+        if r:
+            line = w.stdout.readline()
+            if not line:                       # session gone (logout, lomiri restart)
+                log("lomiri-app-watch ended, retrying")
+                time.sleep(5)
+                w = watcher()
+                continue
+            m = EVENT.match(line.strip())
+            if m and is_camera_app(m.group(2)):
+                ev, app = m.groups()
+                if ev in ("Started", "Resumed"):
+                    state["ut_app"] = app
+                elif ev == "Paused":
+                    if state["ut_app"] == app:
+                        log("%s in the background, still holding the camera: "
+                            "close it to give the camera to Waydroid" % app)
+                    continue
+                elif state["ut_app"] == app:
+                    state["ut_app"] = None
+                apply("%s %s" % (ev.lower(), app))
+        else:
+            apply("waydroid %s" % ("running" if container_running() else "stopped"))
+
+
+if __name__ == "__main__":
+    main()

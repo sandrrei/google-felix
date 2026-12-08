@@ -1,0 +1,12 @@
+[Unit]
+Description=Felix: wireless Android Auto bridge (car head unit <-> Android Auto in Waydroid)
+After=bluetooth.service NetworkManager.service waydroid-container.service felix-bt-helper.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-aa-wireless
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
