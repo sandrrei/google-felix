@@ -1,0 +1,12 @@
+[Unit]
+Description=Felix: phone call audio in Bluetooth car kits and headsets (AoC BT mode, handsfree profile)
+After=ofono.service bluetooth.service
+Wants=ofono.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-call-audio
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

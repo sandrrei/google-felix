@@ -1,0 +1,183 @@
+#!/usr/bin/python3
+# felix-call-audio - phone call audio in Bluetooth car kits / headsets on the
+# Google Pixel Fold (felix) with Ubuntu Touch.
+#
+# On Tensor Pixels the call audio goes from the modem through the audio DSP
+# (AoC) to the Bluetooth chip over PCM. Two things Android's Bluetooth stack
+# does are missing on Ubuntu Touch:
+#
+# 1. The AoC Bluetooth port must be in SCO/eSCO mode BEFORE the audio HAL opens
+#    the voice route (mixer control 'BT Mode'), otherwise the AoC refuses it
+#    ("SinkBT: Mode has not been configured!") and no audio flows for the whole
+#    call. It is 'Unconfigured' after boot.
+# 2. Nobody switches the Bluetooth card to the handsfree profile, so no SCO
+#    link is opened.
+#
+# (3. The SCO link must use the PCM data path: done in bluebinder, see
+#    tools/bluebinder in ubuntu-touch-pixel-fold.)
+#
+# This service follows ofono calls. On the first call: set 'BT Mode' (SCO,
+# 8 kHz = CVSD; FELIX_CALL_BT_MODE=ESCO for 16 kHz wideband headsets) and, if a
+# Bluetooth device with the handsfree profile is connected, switch its card to
+# handsfree_head_unit. When the last call ends, restore the card's profile.
+#
+# Android apps in Waydroid (Android Auto, music, radio) do not know about
+# Ubuntu Touch calls and kept playing under the call. If something plays in
+# Waydroid when a call starts, pause it (Android Auto may already have paused
+# it), and when the last call ends resume it once mobile data is back (calls
+# fall back to 2G without VoLTE and data is suspended during the call).
+import json, os, pwd, subprocess, syslog, threading, time
+
+import dbus
+import dbus.mainloop.glib
+from gi.repository import GLib
+
+USER = os.environ.get("FELIX_CALL_USER", "phablet")
+BT_MODE = os.environ.get("FELIX_CALL_BT_MODE", "SCO")
+RATE = "SR_16K" if BT_MODE == "ESCO" else "SR_8K"
+HFP = "handsfree_head_unit"
+
+calls = set()
+restore = {}          # card name -> profile to restore after the call
+media = {}
+
+
+def log(msg):
+    syslog.syslog(syslog.LOG_INFO, msg)
+
+
+def run(cmd, user=False):
+    if user:
+        pw = pwd.getpwnam(USER)
+        cmd = ["runuser", "-u", USER, "--", "env",
+               "XDG_RUNTIME_DIR=/run/user/%d" % pw.pw_uid] + cmd
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+    except Exception as e:
+        log("%s: %s" % (" ".join(cmd[-4:]), e))
+        return ""
+
+
+def bt_cards():
+    """Bluetooth cards that offer an available handsfree profile."""
+    try:
+        cards = json.loads(run(["pactl", "-f", "json", "list", "cards"], user=True) or "[]")
+    except ValueError:
+        return []
+    out = []
+    for c in cards:
+        name = c.get("name", "")
+        prof = c.get("profiles", {}).get(HFP)
+        if name.startswith("bluez_card.") and prof and prof.get("available", True):
+            out.append((name, c.get("active_profile", "off")))
+    return out
+
+
+def waydroid_running():
+    return "RUNNING" in run(["waydroid", "status"])
+
+
+def waydroid_playing():
+    out = run(["waydroid", "shell", "--", "dumpsys", "media_session"])
+    # Android 16: "state=PlaybackState {state=PLAYING(3), ..."; older: "{state=3,"
+    return "{state=PLAYING" in out or "{state=3," in out or "{state=BUFFERING" in out
+
+
+def snapshot_waydroid():
+    """Runs in a thread at call start, before anything else touches Waydroid's
+    media: Android Auto pauses the app itself (transient audio focus loss when
+    the car takes the audio for the call), so later checks see it paused."""
+    media["was_playing"] = waydroid_running() and waydroid_playing()
+
+
+def pause_waydroid():
+    if not waydroid_running():
+        return
+    if waydroid_playing():
+        run(["waydroid", "shell", "--", "cmd", "media_session", "dispatch", "pause"])
+        media["was_playing"] = True
+        log("call: paused media in Waydroid")
+
+
+def data_back(timeout=90):
+    """Calls without VoLTE fall back to 2G, where mobile data is suspended
+    during the call and takes a few seconds to come back afterwards."""
+    end = time.time() + timeout
+    while time.time() < end:
+        # inside Waydroid and by name: that is what the Android apps need
+        # (name lookups failing is what kept them offline after a call)
+        try:
+            if subprocess.run(["waydroid", "shell", "--", "ping", "-c1", "-W2",
+                               "connectivitycheck.gstatic.com"],
+                              capture_output=True, timeout=15).returncode == 0:
+                return True
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(3)
+    return False
+
+
+def resume_waydroid():
+    if not media.pop("was_playing", False) or not waydroid_running():
+        return
+    ok = data_back()
+    time.sleep(2)              # let the app retry by itself first
+    if waydroid_playing():
+        log("call ended: media in Waydroid already playing again")
+        return
+    run(["waydroid", "shell", "--", "cmd", "media_session", "dispatch", "play"])
+    log("call ended: resumed media in Waydroid%s" % ("" if ok else " (mobile data still down)"))
+
+
+def call_started():
+    threading.Thread(target=snapshot_waydroid, daemon=True).start()
+    # BT Mode next: it must be set before the audio HAL opens the voice route
+    cards = bt_cards()
+    if cards:
+        for ctl, val in (("BT Mode", BT_MODE), ("BT_RX Sample Rate", RATE), ("BT_TX Sample Rate", RATE)):
+            run(["amixer", "-q", "-c", "0", "cset", "name=%s" % ctl, val])
+        for name, active in cards:
+            if active != HFP:
+                restore[name] = active
+                run(["pactl", "set-card-profile", name, HFP], user=True)
+            log("call: AoC BT Mode %s, %s -> %s (was %s)" % (BT_MODE, name, HFP, active))
+    else:
+        log("call: no Bluetooth handsfree device connected")
+    pause_waydroid()
+
+
+def call_ended():
+    for name, prof in list(restore.items()):
+        run(["pactl", "set-card-profile", name, prof], user=True)
+        log("call ended: %s -> %s" % (name, prof))
+    restore.clear()
+    threading.Thread(target=resume_waydroid, daemon=True).start()
+
+
+def on_added(path, props, **kw):
+    first = not calls
+    calls.add(str(path))
+    if first:
+        call_started()
+
+
+def on_removed(path, **kw):
+    calls.discard(str(path))
+    if not calls:
+        call_ended()
+
+
+def main():
+    syslog.openlog("felix-call-audio")
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    bus.add_signal_receiver(on_added, dbus_interface="org.ofono.VoiceCallManager",
+                            signal_name="CallAdded", bus_name="org.ofono")
+    bus.add_signal_receiver(on_removed, dbus_interface="org.ofono.VoiceCallManager",
+                            signal_name="CallRemoved", bus_name="org.ofono")
+    log("running (BT Mode %s, %s)" % (BT_MODE, RATE))
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

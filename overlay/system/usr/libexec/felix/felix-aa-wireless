@@ -198,6 +198,17 @@ class Chan:
         with self.lock:
             fd, self.fd = self.fd, -1
         if fd >= 0:
+            # shut the RFCOMM socket down first: a thread blocked in read()
+            # (bt_listen) keeps it alive after close() otherwise, and the
+            # radio then sees the old Android Auto channel as still open
+            try:
+                s = socket.socket(fileno=os.dup(fd))
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                finally:
+                    s.close()
+            except OSError:
+                pass
             try:
                 os.close(fd)
             except OSError:
@@ -227,8 +238,14 @@ def join_wifi(args, ssid, key, bssid):
     nmcli("con", "delete", CON_NAME, check=False)
     cmd = ["con", "add", "type", "wifi", "ifname", args.ifname, "con-name", CON_NAME,
            "ssid", ssid, "autoconnect", "no", "802-11-wireless.hidden", "yes",
-           "ipv4.method", "auto", "ipv4.never-default", "yes", "ipv6.method", "ignore"]
-    if bssid:
+           "ipv4.method", "auto", "ipv4.never-default", "yes", "ipv6.method", "ignore",
+           # the radio's hotspot has no internet: do not take its DNS server
+           # either (192.168.43.1), or name lookups fail when mobile data is
+           # re-set up after a call (2G fallback) while Android Auto runs
+           "ipv4.ignore-auto-dns", "yes"]
+    # the radio sometimes reports BSSID 00:00:00:00:00:00 (after its reboot):
+    # pinning that would never match the access point
+    if bssid and bssid.replace(":", "").strip("0"):
         cmd += ["802-11-wireless.bssid", bssid]
     if key:
         cmd += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", key]
@@ -329,7 +346,10 @@ def end_session(args):
         log("RFCOMM closed")
 
 
-AA_SILENT_SECS = 10
+# Android Auto cold start (Waydroid just booted, head unit server just
+# started, first connection of the session) can take 15-20 s before it answers
+# the radio; 10 s killed it in the middle of that.
+AA_SILENT_SECS = 30
 
 
 def relay(hu, wd_addr, args=None):
@@ -644,7 +664,13 @@ def run_bluez(args):
         except dbus.exceptions.DBusException:
             return
         log("head unit %s connected over Bluetooth: preparing Android Auto" % mac(str(path)))
+        if not state.get("reconnecting"):
+            state["fails"] = 0       # a new car connection: allow one reconnect again
         threading.Thread(target=ensure_hu_server, args=(args,), daemon=True).start()
+        # Ask for the AA channel right away instead of waiting up to --retry
+        # seconds: ZLink opens Bluetooth and the hotspot as soon as it starts.
+        if not args.wait:
+            GLib.timeout_add_seconds(3, lambda: try_connect() and False)
 
     bus.add_signal_receiver(on_device_changed, dbus_interface="org.freedesktop.DBus.Properties",
                             signal_name="PropertiesChanged", bus_name="org.bluez",
@@ -669,6 +695,8 @@ def run_bluez(args):
         # After a session the radio's AA channel only opens again on a fresh
         # Bluetooth link: br-connection-not-supported until then.
         log("Bluetooth disconnect/connect %s" % mac(path))
+        state["reconnecting"] = True
+        GLib.timeout_add_seconds(20, lambda: state.pop("reconnecting", None) and False)
         try:
             dev.Disconnect(timeout=15)
         except dbus.exceptions.DBusException as e:
@@ -686,9 +714,11 @@ def run_bluez(args):
         msg = e.get_dbus_message() or str(e)
         state["fails"] += 1
         log("ConnectProfile failed: %s" % msg)
-        # reconnect Bluetooth on the 1st failure, then every 4th (~1 min), so a
-        # radio that keeps refusing (ZLink5 stuck: reopen it) is not hammered
-        if ("not-supported" in msg or "profile-unavailable" in msg) and state["fails"] % 4 == 1:
+        # reconnect Bluetooth once, on the 1st failure after the head unit
+        # connected: a reconnect moves the phone's media audio (A2DP) to the
+        # phone speaker and back, and a radio that keeps refusing (ZLink5
+        # stuck) needs ZLink5 reopened, not more reconnects
+        if ("not-supported" in msg or "profile-unavailable" in msg) and state["fails"] == 1:
             reconnect(dev, path)
         elif state["fails"] == 2:
             log("radio refuses Android Auto: leave AA on the radio and reopen ZLink5")
