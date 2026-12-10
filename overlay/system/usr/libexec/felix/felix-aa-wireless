@@ -252,6 +252,13 @@ def join_wifi(args, ssid, key, bssid):
     nmcli(*cmd)
     log("joining Wi-Fi %r on %s ..." % (ssid, args.ifname))
     nmcli("--wait", "40", "con", "up", CON_NAME)
+    # Wi-Fi power saving with the screen off (felix-wifi-suspend) gave audio
+    # cuts in the car: keep it off on the head unit's link
+    try:
+        subprocess.run(["/usr/libexec/felix/felix-wifi-suspend", "--off"],
+                       capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
     for _ in range(20):
         ip = wifi_ip(args.ifname)
         if ip:

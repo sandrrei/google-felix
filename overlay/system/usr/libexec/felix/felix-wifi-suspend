@@ -15,6 +15,13 @@
 # signal (state 0 = off, 1 = on). Suspend mode is turned off again when the
 # screen turns on, because new incoming connections (e.g. a new SSH login)
 # could fail while it is on.
+#
+# Not while wireless Android Auto runs on wlan0 (nmcli connection
+# felix-aa-headunit, see felix-aa-wireless): the car's audio and video stream
+# over that link, and every screen on/off (e.g. a message notification waking
+# the screen) switching the driver's power mode gave audio cuts and noise in
+# the car. felix-aa-wireless runs "felix-wifi-suspend --off" after joining the
+# head unit's Wi-Fi, in case the screen was already off.
 import ctypes, fcntl, socket, struct, subprocess, sys
 
 IFACE = b"wlan0"
@@ -39,6 +46,19 @@ def set_suspend(on):
         print("felix-wifi-suspend: %s" % e, flush=True)
 
 
+def aa_active():
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "felix-aa-headunit" in out.split()
+
+
+if len(sys.argv) > 1 and sys.argv[1] == "--off":
+    set_suspend(False)
+    sys.exit(0)
+
 mon = subprocess.Popen(
     ["dbus-monitor", "--system",
      "type='signal',member='DisplayPowerStateChange'"],
@@ -49,5 +69,9 @@ for line in mon.stdout:
         in_signal = True
     elif in_signal and line.strip().startswith("int32"):
         in_signal = False
-        set_suspend(line.split()[1] == "0")
+        screen_off = line.split()[1] == "0"
+        if aa_active():
+            print("felix-wifi-suspend: Android Auto on wlan0, leaving suspend mode off", flush=True)
+            continue
+        set_suspend(screen_off)
 sys.exit(1)
