@@ -1,0 +1,25 @@
+#!/bin/sh
+# felix-indicator-network-kick - restart the network indicator once after boot,
+# when mobile data is up.
+#
+# At some boots the mobile data icon was missing from the Lomiri panel while
+# data worked (NetworkManager ril_0 connected, ofono Attached/Powered). The
+# indicator (lomiri-indicator-network) starts before ofono has the modems
+# ready, logs "Waiting for modem to be ready" for SIM 1 and SIM 2 and, at those
+# boots, never shows the data icon; restarting it brings the icon back.
+# Wait until a ril_* connection is up (at most 3 min), let ofono settle, then
+# restart the indicator once.
+log() { logger -t felix-indicator-network-kick "$*"; }
+
+i=0
+while [ $i -lt 90 ]; do
+    if nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep -q '^ril_[0-9]*:connected$'; then
+        sleep 5
+        systemctl --user restart lomiri-indicator-network.service
+        log "mobile data up after $((i * 2)) s: network indicator restarted"
+        exit 0
+    fi
+    i=$((i + 1))
+    sleep 2
+done
+log "no mobile data after 3 min: network indicator left alone"

@@ -1,0 +1,10 @@
+[Unit]
+Description=Felix: restart the network indicator once mobile data is up (missing data icon)
+After=lomiri-indicator-network.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-indicator-network-kick
+
+[Install]
+WantedBy=default.target
