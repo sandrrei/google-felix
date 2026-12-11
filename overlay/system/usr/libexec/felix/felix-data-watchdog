@@ -41,16 +41,20 @@ def nm_ril():
 
 
 def ofono_internet_active(modem):
-    """True/False for the internet context of /<modem>, None if unknown."""
+    """True if an internet context of /<modem> is active, False if none is,
+    None if unknown. The modem has more contexts (MMS, IMS...), mostly inactive."""
     out = run(["gdbus", "call", "--system", "--dest", "org.ofono",
                "--object-path", "/" + modem,
                "--method", "org.ofono.ConnectionManager.GetContexts"])
     if not out:
         return None
-    for ctx in re.findall(r"\(objectpath '[^']*', \{(.*?)\}\)", out):
+    seen = False
+    for ctx in out.split("(objectpath ")[1:]:
         if "'Type': <'internet'>" in ctx:
-            return "'Active': <true>" in ctx
-    return None
+            seen = True
+            if "'Active': <true>" in ctx:
+                return True
+    return False if seen else None
 
 
 def bounce(reason):
