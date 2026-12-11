@@ -9,6 +9,13 @@
 # again (with adb when selected: PID 0005), and the rescue SSH stops when
 # Developer Mode is off.
 #
+# If the host still has not enumerated the gadget a few seconds later (UDC
+# "not attached"), fall back to USB 2: with the cable plugged in during boot the
+# USB 3 (SuperSpeed) link stays dead until the cable is replugged, while a gadget
+# toggle limited to high speed (dwc3 glue force_speed) enumerates at once. Seen
+# 2026-12-11: UDC "not attached", host saw nothing; force_speed high-speed ->
+# "configured" and adb; back to super-speed-plus -> "not attached" again.
+#
 # Switch directly and only once the session is up: going through
 # charging_only, or leaving developer_mode while Lomiri was still starting,
 # closed the Lomiri session (lightdm then failed in a loop).
@@ -36,4 +43,22 @@ if [ -n "$config" ] && [ "$mode" != "$config" ]; then
     echo "felix-usb-reconnect: applied '$config'"
 else
     echo "felix-usb-reconnect: nothing to do"
+fi
+
+# USB 3 link dead after boot: fall back to USB 2
+UDC=/sys/class/udc/11210000.dwc3/state
+SPEED=/sys/devices/platform/11210000.usb/force_speed
+if [ -e "$UDC" ] && [ -w "$SPEED" ]; then
+    for i in 1 2 3 4 5 6 7 8; do
+        [ "$(cat "$UDC")" = configured ] && break
+        sleep 1
+    done
+    state=$(cat "$UDC")
+    if [ "$state" = "not attached" ] && [ "$(cat /sys/class/power_supply/usb/online 2>/dev/null)" = 1 ]; then
+        echo high-speed > "$SPEED"
+        sleep 5
+        echo "felix-usb-reconnect: USB 3 link not up ('$state'), fell back to USB 2: now '$(cat "$UDC")'"
+    else
+        echo "felix-usb-reconnect: USB state '$state'"
+    fi
 fi
