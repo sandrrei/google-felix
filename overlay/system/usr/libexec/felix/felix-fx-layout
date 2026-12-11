@@ -1,0 +1,7 @@
+#!/bin/sh
+# felix-fx-layout - install the "Felix" keyboard layout of the Lomiri Terminal
+# for this user (once). The Terminal reads layouts only from
+# ~/.config/lomiri-terminal-app/Layouts/; an existing Felix.json is kept.
+D=$HOME/.config/lomiri-terminal-app/Layouts
+[ -f "$D/Felix.json" ] && exit 0
+mkdir -p "$D" && cp /usr/share/felix/Felix.json "$D/Felix.json"

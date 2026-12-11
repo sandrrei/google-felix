@@ -1,0 +1,21 @@
+# fx: "description | command" (one per line; lines starting with # are ignored)
+# Copy this file to ~/.fx-commands to make your own list.
+Waydroid: status                          | waydroid status
+Waydroid: open the full UI                | waydroid show-full-ui
+Waydroid: unstick a window stuck on an app | sudo waydroid shell -- setprop waydroid.active_apps Waydroid
+Waydroid: restart (session + container)   | waydroid session stop; sudo systemctl restart waydroid-container
+Waydroid: apps kept active, screen off    | felix-waydroid-apps
+Waydroid: apply that list now             | sudo /usr/libexec/felix/felix-waydroid-power apply
+Waydroid: who has the camera              | /usr/libexec/felix/felix-waydroid-camera status; journalctl -u felix-waydroid-camera-follow -n 5 --no-pager
+Waydroid: recent Android errors           | sudo waydroid shell -- logcat -d -b crash,main -t 400 | grep -E " E |FATAL" | tail -25
+Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
+Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
+Mobile data: restart the network indicator (missing icon) | systemctl --user restart lomiri-indicator-network.service
+Mobile data: watchdog log                 | journalctl -u felix-data-watchdog -n 10 --no-pager
+USB: no adb/USB network after a reboot -> USB 2 | echo high-speed | sudo tee /sys/devices/platform/11210000.usb/force_speed; sleep 4; cat /sys/class/udc/11210000.dwc3/state
+Battery: %, current and state             | echo "$(cat /sys/class/power_supply/battery/capacity)% $(( $(cat /sys/class/power_supply/battery/current_now) / 1000 )) mA $(cat /sys/class/power_supply/battery/status)"
+Battery: failed suspends (count)          | cat /sys/power/suspend_stats/success /sys/power/suspend_stats/fail /sys/power/suspend_stats/last_failed_dev
+Brightness: both panels now               | grep . /sys/class/backlight/panel*-backlight/brightness
+System: errors of the last 10 min         | journalctl -p err --since "-10min" --no-pager | tail -25
+System: restart Lomiri (safe, closes apps) | sudo systemd-run --unit=felix-lomiri-restart sh -c 'systemctl stop lightdm; setprop ctl.restart vendor.hwcomposer-3; sleep 4; systemctl start lightdm'
+System: free space                        | df -h / /home /userdata 2>/dev/null

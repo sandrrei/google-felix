@@ -1,0 +1,9 @@
+[Unit]
+Description=Felix: install the Felix keyboard layout of the Terminal (fx menu)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-fx-layout
+
+[Install]
+WantedBy=default.target

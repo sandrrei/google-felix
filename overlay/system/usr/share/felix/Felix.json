@@ -1,0 +1,22 @@
+{
+    "name" : "Felix",
+    "short_name" : "FX",
+
+    "buttons": [
+        {
+            "main_action" : { "type": "string", "text" : "menu", "string" : "fx\n" }
+        },
+        {
+            "main_action" : { "type": "string", "text" : "WD", "string" : "waydroid status\n" },
+            "other_actions" : [
+                { "type" : "string", "text" : "unstick", "string" : "sudo waydroid shell -- setprop waydroid.active_apps Waydroid\n" }
+            ]
+        },
+        {
+            "main_action" : { "type": "string", "text" : "AA log", "string" : "journalctl -u felix-aa-wireless -n 30 --no-pager\n" }
+        },
+        {
+            "main_action" : { "type": "string", "text" : "bat", "string" : "cat /sys/class/power_supply/battery/capacity\n" }
+        }
+    ]
+}
