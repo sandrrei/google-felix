@@ -11,6 +11,10 @@
 # background; every other third-party app is put in the "restricted" standby
 # bucket and may not run in the background. High-priority push messages (FCM)
 # still reach apps in Doze.
+# While wireless Android Auto runs (nmcli connection felix-aa-headunit, see
+# felix-aa-wireless) the screen switches do nothing: putting Android to sleep
+# and into Doze, and waking it again, while it projects to the car cut the
+# car's audio for a moment each time a notification lit the screen.
 #
 # Usage: felix-waydroid-power            (daemon, run by felix-waydroid-power.service)
 #        felix-waydroid-power apply      (apply the list now)
@@ -94,15 +98,36 @@ def apply(force=False):
     return True
 
 
+def android_auto_active():
+    try:
+        out = subprocess.run(["nmcli", "-t", "-f", "NAME", "connection", "show", "--active"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+    return "felix-aa-headunit" in out.split()
+
+
+asleep = False      # True after we put Android to sleep, until we wake it
+
+
 def screen(on):
+    global asleep
     if not android_ready():
         return
     if on:
+        if not asleep and android_auto_active():
+            log("screen on: Android Auto running, Android already awake")
+            return
         shell("dumpsys deviceidle unforce >/dev/null; input keyevent KEYCODE_WAKEUP")
+        asleep = False
         log("screen on: Android awake")
     else:
+        if android_auto_active():
+            log("screen off: Android Auto running, Android left awake")
+            return
         apply()
         shell("input keyevent KEYCODE_SLEEP; dumpsys deviceidle force-idle deep >/dev/null")
+        asleep = True
         log("screen off: Android asleep, deep Doze")
 
 

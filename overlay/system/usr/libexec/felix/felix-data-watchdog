@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+# Felix: bring mobile data back when the network dropped it behind
+# NetworkManager's back.
+#
+# Seen 2026-12-11: at 03:44 the network ended the data session (ofonod:
+# "Clearing active context") but NetworkManager kept the ril_0 connection
+# "activated" with rmnet0 as a default route. On home Wi-Fi nothing showed;
+# once the phone joined the car's Android Auto Wi-Fi (no internet, never-default)
+# all traffic went to the dead rmnet0 and nothing resolved until a reboot.
+#
+# This service follows ofonod's log; after "Clearing active context" it waits a
+# little and, if NetworkManager still reports the ril_* device connected, takes
+# that connection down and up again. It also checks once a minute that ofono's
+# internet context is active whenever NetworkManager says ril_* is connected.
+import re, subprocess, threading, time
+
+SETTLE = 8          # seconds after ofono's message before checking
+MIN_GAP = 120       # seconds between two reconnects
+last_bounce = 0.0
+lock = threading.Lock()
+
+
+def log(msg):
+    print("felix-data-watchdog: " + msg, flush=True)
+
+
+def run(cmd, timeout=20):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except Exception:
+        return ""
+
+
+def nm_ril():
+    """(device, connection) of a connected ril_* device, or None."""
+    for line in run(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "device"]).splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[0].startswith("ril_") and parts[1] == "connected":
+            return parts[0], parts[2]
+    return None
+
+
+def ofono_internet_active(modem):
+    """True/False for the internet context of /<modem>, None if unknown."""
+    out = run(["gdbus", "call", "--system", "--dest", "org.ofono",
+               "--object-path", "/" + modem,
+               "--method", "org.ofono.ConnectionManager.GetContexts"])
+    if not out:
+        return None
+    for ctx in re.findall(r"\(objectpath '[^']*', \{(.*?)\}\)", out):
+        if "'Type': <'internet'>" in ctx:
+            return "'Active': <true>" in ctx
+    return None
+
+
+def bounce(reason):
+    global last_bounce
+    with lock:
+        ril = nm_ril()
+        if not ril:
+            return
+        dev, con = ril
+        if time.time() - last_bounce < MIN_GAP:
+            log("%s, but reconnected less than %d s ago: waiting" % (reason, MIN_GAP))
+            return
+        last_bounce = time.time()
+        log("%s: reconnecting '%s' on %s" % (reason, con, dev))
+        run(["nmcli", "connection", "down", "id", con], 30)
+        time.sleep(2)
+        run(["nmcli", "connection", "up", "id", con], 60)
+        log("'%s' is %s" % (con, "up again" if nm_ril() else "NOT up yet"))
+
+
+def check(reason):
+    ril = nm_ril()
+    if not ril:
+        return
+    active = ofono_internet_active(ril[0])
+    if active is False:
+        bounce(reason + ": ofono context inactive while NetworkManager says connected")
+
+
+def periodic():
+    while True:
+        time.sleep(60)
+        check("periodic check")
+
+
+def follow_ofono():
+    p = subprocess.Popen(["journalctl", "-f", "-n", "0", "-o", "cat", "-t", "ofonod"],
+                         stdout=subprocess.PIPE, text=True)
+    for line in p.stdout:
+        if "Clearing active context" in line:
+            log("ofono: data context cleared by the network")
+            time.sleep(SETTLE)
+            ril = nm_ril()
+            if not ril:
+                continue
+            active = ofono_internet_active(ril[0])
+            if active is not True:      # inactive, or gdbus missing: reconnect
+                bounce("data session ended by the network")
+
+
+if __name__ == "__main__":
+    threading.Thread(target=periodic, daemon=True).start()
+    follow_ofono()

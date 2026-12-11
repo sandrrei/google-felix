@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: reconnect mobile data the network dropped behind NetworkManager
+After=NetworkManager.service ofono.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-data-watchdog
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
