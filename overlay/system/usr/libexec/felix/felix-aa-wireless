@@ -259,6 +259,13 @@ def join_wifi(args, ssid, key, bssid):
                        capture_output=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         pass
+    # Android's location may have been switched off with the screen
+    # (felix-waydroid-power): navigation needs it
+    try:
+        subprocess.run(["/usr/libexec/felix/felix-waydroid-power", "location-on"],
+                       capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
     for _ in range(20):
         ip = wifi_ip(args.ifname)
         if ip:

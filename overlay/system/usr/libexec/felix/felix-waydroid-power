@@ -15,13 +15,21 @@
 # felix-aa-wireless) the screen switches do nothing: putting Android to sleep
 # and into Doze, and waking it again, while it projects to the car cut the
 # car's audio for a moment each time a notification lit the screen.
+# Location: Google Play services is exempt from Doze and its location scanning
+# was the biggest wakeup source at night (~90 alarms in 10 h). With the screen
+# off, no Android Auto and no Waze running, Android's location is switched off
+# and switched back on with the screen (a flag file in ~/.config/felix keeps the
+# state across a host reboot). Wi-Fi and Bluetooth "scanning always available"
+# are switched off for good: Waydroid has no Wi-Fi or Bluetooth radio of its own.
 #
 # Usage: felix-waydroid-power            (daemon, run by felix-waydroid-power.service)
 #        felix-waydroid-power apply      (apply the list now)
+#        felix-waydroid-power location-on (location back on, if we switched it off)
 import os, queue, subprocess, sys, threading
 
 LIST = "/home/phablet/.config/felix/waydroid-active-apps"
 STATE = "/run/felix-waydroid-power.applied"
+LOCATION_OFF = "/home/phablet/.config/felix/waydroid-location-off"
 DEFAULT = "# Waydroid apps kept active with the screen off (one package per line)\ncom.whatsapp\n"
 
 
@@ -80,7 +88,9 @@ def apply(force=False):
         return True
     pkgs = [l.split(":", 1)[1].strip() for l in shell("pm list packages -3").splitlines()
             if l.startswith("package:")]
-    cmds = ["dumpsys deviceidle enable all >/dev/null"]
+    cmds = ["dumpsys deviceidle enable all >/dev/null",
+            "settings put global wifi_scan_always_enabled 0",
+            "settings put global ble_scan_always_enabled 0"]
     for p in pkgs:
         if p in keep:
             cmds.append("dumpsys deviceidle whitelist +%s >/dev/null; "
@@ -110,11 +120,36 @@ def android_auto_active():
 asleep = False      # True after we put Android to sleep, until we wake it
 
 
+def location_off():
+    """Switch Android's location off while the screen is off (not with Waze)."""
+    if os.path.exists(LOCATION_OFF):
+        return
+    if shell("pidof com.waze", 15).strip():
+        log("screen off: Waze running, location left on")
+        return
+    if shell("cmd location is-location-enabled", 15).strip() != "true":
+        return
+    shell("cmd location set-location-enabled false", 15)
+    with open(LOCATION_OFF, "w") as f:
+        f.write("location switched off by felix-waydroid-power with the screen off\n")
+    os.chown(LOCATION_OFF, 32011, 32011)
+    log("screen off: location off")
+
+
+def location_on():
+    if not os.path.exists(LOCATION_OFF):
+        return
+    shell("cmd location set-location-enabled true", 15)
+    os.remove(LOCATION_OFF)
+    log("screen on: location on again")
+
+
 def screen(on):
     global asleep
     if not android_ready():
         return
     if on:
+        location_on()
         if not asleep and android_auto_active():
             log("screen on: Android Auto running, Android already awake")
             return
@@ -126,6 +161,7 @@ def screen(on):
             log("screen off: Android Auto running, Android left awake")
             return
         apply()
+        location_off()
         shell("input keyevent KEYCODE_SLEEP; dumpsys deviceidle force-idle deep >/dev/null")
         asleep = True
         log("screen off: Android asleep, deep Doze")
@@ -158,4 +194,7 @@ def daemon():
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "apply":
         sys.exit(0 if apply(force=True) else 1)
+    if len(sys.argv) > 1 and sys.argv[1] == "location-on":   # felix-aa-wireless
+        location_on()
+        sys.exit(0)
     daemon()
