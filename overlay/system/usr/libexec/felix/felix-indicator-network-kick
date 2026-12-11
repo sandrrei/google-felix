@@ -7,16 +7,23 @@
 # indicator (lomiri-indicator-network) starts before ofono has the modems
 # ready, logs "Waiting for modem to be ready" for SIM 1 and SIM 2 and, at those
 # boots, never shows the data icon; restarting it brings the icon back.
-# Wait until a ril_* connection is up (at most 3 min), let ofono settle, then
-# restart the indicator once.
+# Wait until a ril_* connection is up (at most 3 min), then until the phone has
+# been up for MIN_UPTIME s and data for SETTLE s, then restart the indicator
+# once. 2026-12-11: a restart 4 s after data came up (14 s after the session
+# started) was too early and the icon stayed missing; by hand a minute later it
+# came back.
+MIN_UPTIME=60
+SETTLE=20
 log() { logger -t felix-indicator-network-kick "$*"; }
+uptime_s() { cut -d. -f1 /proc/uptime; }
 
 i=0
 while [ $i -lt 90 ]; do
     if nmcli -t -f DEVICE,STATE dev 2>/dev/null | grep -q '^ril_[0-9]*:connected$'; then
-        sleep 5
+        sleep $SETTLE
+        while [ "$(uptime_s)" -lt $MIN_UPTIME ]; do sleep 2; done
         systemctl --user restart lomiri-indicator-network.service
-        log "mobile data up after $((i * 2)) s: network indicator restarted"
+        log "mobile data up after $((i * 2)) s: network indicator restarted at uptime $(uptime_s) s"
         exit 0
     fi
     i=$((i + 1))

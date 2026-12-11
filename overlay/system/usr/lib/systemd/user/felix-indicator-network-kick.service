@@ -4,6 +4,7 @@ After=lomiri-indicator-network.service
 
 [Service]
 Type=oneshot
+TimeoutStartSec=300
 ExecStart=/usr/libexec/felix/felix-indicator-network-kick
 
 [Install]
