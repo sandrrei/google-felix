@@ -70,6 +70,7 @@ src_max = read_int(SRC + "/max_brightness")
 dst_max = read_int(DST + "/max_brightness")
 last = None
 hbm = False
+warned = False   # only log a failed panel0 write once, not on every change
 
 
 def sync(force=False):
@@ -84,8 +85,14 @@ def sync(force=False):
         target = 1
     if force or (value, is_folded) != last:
         last = (value, is_folded)
-        if not write(DST + "/brightness", target):
-            print("felix-brightness-sync: cannot write panel0 brightness", flush=True)
+        global warned
+        # Writing to a panel whose backlight is off fails; when folded the inner
+        # panel is normally off, so this fails often. Log it once, not every time.
+        if write(DST + "/brightness", target):
+            warned = False
+        elif not warned:
+            warned = True
+            print("felix-brightness-sync: cannot write panel0 brightness (silencing repeats)", flush=True)
 
     if value >= HBM_ON:
         hbm = True
