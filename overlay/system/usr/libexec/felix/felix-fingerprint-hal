@@ -1,0 +1,46 @@
+#!/bin/sh
+# felix-fingerprint-hal: establish the TEE auth-token key (felix-shared-secret,
+# the shared-secret agreement keystore2 would do; Halium ships no keystore2)
+# and start the FPC fingerprint HAL. On a cold boot the sensor/TEE may not be
+# ready for a short while, so retry until IFingerprint registers.
+BIN=/usr/libexec/felix/felix-shared-secret
+IN=/data/local/tmp/felix-shared-secret
+HOSTDIR=/var/lib/lxc/android/rootfs/data/local/tmp
+log() { echo "felix-fingerprint-hal: $*"; }
+in_android() { lxc-attach -n android -- "$@"; }
+registered() { in_android /system/bin/service list 2>/dev/null | grep -q "IFingerprint/default"; }
+
+[ -x "$BIN" ] || { log "no $BIN, nothing to do"; exit 0; }
+
+# wait for both keymint instances (default + strongbox), up to 60 s
+i=0
+while [ "$i" -lt 60 ]; do
+    t=$(in_android /system/bin/getprop init.svc.vendor.keymint-trusty 2>/dev/null | tr -d '\r')
+    c=$(in_android /system/bin/getprop init.svc.vendor.keymint-citadel 2>/dev/null | tr -d '\r')
+    [ "$t" = running ] && [ "$c" = running ] && break
+    i=$((i + 1)); sleep 1
+done
+
+# place the client inside the container via the host path (lxc-attach does not
+# forward stdin under systemd, so no pipe/redirect)
+mkdir -p "$HOSTDIR"
+install -m 755 "$BIN" "$HOSTDIR/felix-shared-secret" || { log "could not copy the client"; exit 1; }
+
+# establish the key and start the HAL; retry (sensor may be late on cold boot)
+a=0
+while [ "$a" -lt 6 ]; do
+    a=$((a + 1))
+    in_android "$IN" >/dev/null 2>&1 && log "TEE auth-token key established (try $a)" || log "shared-secret failed (try $a)"
+    in_android /system/bin/setprop ctl.stop fps_hal
+    sleep 1
+    in_android /system/bin/setprop ctl.start fps_hal
+    k=0
+    while [ "$k" -lt 12 ]; do
+        registered && { log "fingerprint HAL open and registered (try $a)"; exit 0; }
+        k=$((k + 1)); sleep 1
+    done
+    log "HAL not up on try $a, waiting"
+    sleep 15
+done
+log "fingerprint HAL did not come up"
+exit 1

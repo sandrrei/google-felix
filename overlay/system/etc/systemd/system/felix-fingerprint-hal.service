@@ -1,0 +1,12 @@
+[Unit]
+Description=Felix: establish the TEE auth-token key and start the fingerprint HAL
+After=android-container.service lxc@android.service
+Wants=android-container.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/felix/felix-fingerprint-hal
+
+[Install]
+WantedBy=multi-user.target
