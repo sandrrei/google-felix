@@ -44,12 +44,34 @@ Item {
     property bool felixReady: false
     opacity: felixReady ? 1 : 0
     property alias screenIndex: shell.screenIndex
+
+    // felix (qtmir QTMIR_FOLD_KEEP_SCREEN): on a fold/unfold this same shell
+    // moves to the other panel: the window changes size and qtmir reports the
+    // orientation for the new panel. For 1 s after a size change, take that
+    // orientation as it is, as a new shell does at start-up: accept it even if
+    // the app or the shell would not rotate to it, and ignore the rotation lock
+    // (it was set for the other panel). RotationStates applies it without
+    // animation.
+    property bool felixPanelSwitch: false
+    Timer {
+        id: felixPanelSwitchTimer
+        interval: 1000
+        onTriggered: root.felixPanelSwitch = false
+    }
+    function felixStartPanelSwitch() {
+        if (width <= 0 || height <= 0)
+            return;
+        felixPanelSwitch = true;
+        felixPanelSwitchTimer.restart();
+        orientation = physicalOrientation;
+    }
+    onHeightChanged: felixStartPanelSwitch()
     Connections {
         target: screen
         function onFormFactorChanged() { calculateUsageMode(); }
     }
 
-    onWidthChanged: calculateUsageMode();
+    onWidthChanged: { calculateUsageMode(); felixStartPanelSwitch(); }
     property var overrideDeviceName: Screens.count > 1 ? "desktop" : false
 
     DeviceConfiguration {
@@ -178,7 +200,7 @@ Item {
 
     property int orientation
     onPhysicalOrientationChanged: {
-        if (!orientationLocked) {
+        if (!orientationLocked || felixPanelSwitch) {
             orientation = physicalOrientation;
         } else {
             if (orientation !== physicalOrientation && !shell.showingGreeter) {
@@ -251,12 +273,19 @@ Item {
     // felix: until the shell knows its supported orientations (0 while it
     // loads), let every sensor change through: with a mask of 0, Qt holds the
     // orientation of a new screen back until the shell has loaded
-    QtQuickWindow.Screen.orientationUpdateMask: supportedOrientations !== 0 ? supportedOrientations : 15
+    // felix: always 15. With the shell's supported orientations as the mask,
+    // Qt drops a reported orientation outside it and does not deliver it
+    // again later (a repeated sensor reading is "no change"), so after a
+    // panel switch the shell kept the other panel's orientation until the
+    // phone was turned. acceptedOrientationAngle below already keeps the
+    // current angle when the orientation is not supported.
+    QtQuickWindow.Screen.orientationUpdateMask: Qt.PortraitOrientation | Qt.LandscapeOrientation
+        | Qt.InvertedPortraitOrientation | Qt.InvertedLandscapeOrientation
 
     property int acceptedOrientationAngle: {
         // felix: while the shell is still loading (supported orientations 0),
         // follow the sensor instead of staying at angle 0
-        if (supportedOrientations === 0 || (orientation & supportedOrientations)) {
+        if (felixPanelSwitch || supportedOrientations === 0 || (orientation & supportedOrientations)) {
             return QtQuickWindow.Screen.angleBetween(orientations.native_, orientation);
         } else if (shell.orientation & supportedOrientations) {
             // stay where we are

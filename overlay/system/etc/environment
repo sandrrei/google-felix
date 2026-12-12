@@ -25,3 +25,4 @@ QTMIR_BRIGHTNESS_SOURCE=/sys/class/backlight/panel0-backlight
 QTMIR_COVER_BRIGHTNESS=/sys/class/backlight/panel1-backlight
 # felix: per-panel display cutouts, written by felix-cutouts
 DEVICEINFO_DEVICE_PATH=/run/felix-deviceinfo
+QTMIR_FOLD_KEEP_SCREEN=1

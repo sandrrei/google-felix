@@ -65,6 +65,51 @@ StateGroup {
             d.revealTimer.start();
         }
 
+        // felix (qtmir QTMIR_FOLD_KEEP_SCREEN): on a fold/unfold the same screen
+        // moves to the other panel, so the window changes size and the
+        // orientation changes too. Apply the new orientation at once, without
+        // the rotation animation, as on a new screen.
+        // OrientedShell.felixPanelSwitch is true for 1 s after the size change.
+        readonly property bool panelSwitch: root.orientedShell.felixPanelSwitch
+        onPanelSwitchChanged: {
+            if (panelSwitch) {
+                d.tryUpdateState();
+            } else if (root.state !== d.requestedOrientationAngle.toString()) {
+                // felix: the switch ended with the shell still at another
+                // angle: apply the requested one now, without animation
+                console.log("felix: rotation after panel switch: state", root.state,
+                            "requested", d.requestedOrientationAngle, "transitioning", d.transitioning);
+                d.forceUpdate = true;
+                d.tryUpdateState();
+                d.forceUpdate = false;
+            } else if (!d.transitioning && root.shell.orientationAngle !== d.requestedOrientationAngle) {
+                // felix: safety net: state right but the shell drawn at another angle
+                console.log("felix: rotation after panel switch: shell angle", root.shell.orientationAngle,
+                            "requested", d.requestedOrientationAngle, "- fixing");
+                d.applyAngle(d.requestedOrientationAngle);
+            }
+        }
+        property bool forceUpdate: false
+        // felix: same as UpdateShellTransformations + updateFocusedAppOrientation
+        function applyAngle(rotationAngle) {
+            var shell = root.shell;
+            var orientedShell = root.orientedShell;
+            shell.orientationAngle = rotationAngle;
+            shell.transformRotationAngle = rotationAngle;
+            if (rotationAngle === 90 || rotationAngle === 270) {
+                shell.width = Qt.binding(function() { return orientedShell.height; });
+                shell.height = Qt.binding(function() { return orientedShell.width; });
+            } else {
+                shell.width = Qt.binding(function() { return orientedShell.width; });
+                shell.height = Qt.binding(function() { return orientedShell.height; });
+            }
+            shell.x = Qt.binding(function() { return (orientedShell.width - shell.width) / 2; });
+            shell.y = Qt.binding(function() { return (orientedShell.height - shell.height) / 2; });
+            shell.transformOriginX = Qt.binding(function() { return shell.width / 2; });
+            shell.transformOriginY = Qt.binding(function() { return shell.height / 2; });
+            shell.updateFocusedAppOrientation();
+        }
+
         property bool transitioning: false
         onTransitioningChanged: {
             d.tryUpdateState();
@@ -81,6 +126,10 @@ StateGroup {
         // To avoid this mess we update the state in the next event loop iteration, ensuring a clean
         // call stack.
         onRequestedOrientationAngleChanged: {
+            // felix: always through the timer, also during a panel switch:
+            // called directly, the transition started with the old value of
+            // its rotationAngle binding (ImmediateRotationAction), so the
+            // shell turned to the previous panel's angle (one switch behind).
             stateUpdateTimer.start();
         }
         property Timer revealTimer: Timer {
@@ -94,7 +143,9 @@ StateGroup {
         }
 
         function tryUpdateState() {
-            if (d.transitioning || (!d.startingUp && !root.orientedShell.orientationChangesEnabled)) {
+            if ((d.transitioning && !d.forceUpdate)
+                    || (!d.startingUp && !d.panelSwitch && !d.forceUpdate
+                        && !root.orientedShell.orientationChangesEnabled)) {
                 return;
             }
 
@@ -143,7 +194,8 @@ StateGroup {
         // there would be no guarantee in the order of the binding updates, which could then
         // cause the wrong transitions to be chosen for the state changes.
         function resolveAnimationType() {
-            if (d.startingUp) {
+            if (d.startingUp || d.panelSwitch || d.forceUpdate) {
+                // felix: also on a panel switch (see panelSwitch)
                 // During start up, initial property values are still settling while we're still
                 // to render the very first frame
                 d.animationType = d.noAnimation;

@@ -35,6 +35,14 @@ BL_POWER = {"internal": "/sys/class/backlight/panel0-backlight/bl_power",
 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
 lid_fd = -1
 settle_until = 0.0
+# A fold/unfold while the display is off: qtmir (0010) moves the shell to the
+# new panel only once the display is on again, ~0.8 s later. Until then the
+# panel now in front shows the system compositor's old frame (the other
+# panel's picture, upright, in a corner), so when the display comes on in
+# another lid state than it went off in, keep that panel's backlight off until
+# qtmir has drawn on it (or DARK_MS). Lid events can arrive late around
+# suspend, so the lid state is compared, not counted.
+folded_at_display_off = None
 
 
 def log(msg):
@@ -151,9 +159,21 @@ def apply(reason, dark=False):
 
 
 def on_properties_changed(conn, sender, path, iface, signal, params, *args):
+    global folded_at_display_off
     changed = params.unpack()[1]
-    if "ActiveOutputs" in changed:
-        apply("screen on")
+    if "ActiveOutputs" not in changed:
+        return
+    outputs = active_outputs()
+    if outputs is not None and sum(outputs) == 0:
+        folded_at_display_off = folded()        # display off
+        return
+    if folded_at_display_off is not None and folded() is not None \
+            and folded() != folded_at_display_off:
+        folded_at_display_off = None
+        apply("screen on after a lid change", dark=True)
+        return
+    folded_at_display_off = None
+    apply("screen on")
 
 
 def settled():
