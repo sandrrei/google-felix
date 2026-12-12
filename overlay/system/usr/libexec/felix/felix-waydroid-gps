@@ -8,15 +8,26 @@
 # second. Waydroid never touches the GPS chip itself, and the chip is only used
 # while an Android app wants a position (plus GRACE seconds).
 # Positions are never written to the log.
-import os, pwd, select, signal, subprocess, sys, time
+#
+# Speed, bearing and altitude: `cmd location providers set-test-provider-location`
+# only takes latitude, longitude and accuracy, so Waze had no speedometer and no
+# speed warnings. A small helper run inside Android with app_process
+# (felix.FelixLocation in felix-location.dex) sets the full location instead. If
+# it cannot run, the service falls back to `cmd` (position without speed).
+import os, pwd, select, shutil, signal, subprocess, sys, time
 
 QML = "/usr/share/felix/waydroid-gps.qml"
+DEX = "/usr/share/felix/felix-location.dex"
+DEX_HOST = "/home/phablet/.local/share/waydroid/data/local/tmp/felix-location.dex"
+DEX_ANDROID = "/data/local/tmp/felix-location.dex"
+HELPER_RETRY = 600   # seconds before trying the helper again after it failed
 QMLSCENE = "/usr/lib/qt5/bin/qmlscene"
 USER = "phablet"
 POLL = 5      # seconds between checks of Android's gps request
 GRACE = 30    # keep reading the GPS this long after the last request
 END = "__FELIX_END__"
 SETUP = ("appops set com.android.shell android:mock_location allow >/dev/null 2>&1; "
+         "appops set root android:mock_location allow >/dev/null 2>&1; "
          "cmd location providers add-test-provider gps --supportsAltitude --supportsSpeed "
          "--supportsBearing >/dev/null 2>&1; "
          "cmd location providers set-test-provider-enabled gps true >/dev/null 2>&1")
@@ -100,8 +111,82 @@ class AndroidShell:
             self.p.kill()
 
 
+def install_dex():
+    """Copy the helper into Waydroid's /data/local/tmp; False if there is none."""
+    if not os.path.exists(DEX):
+        return False
+    try:
+        if not os.path.exists(DEX_HOST) or \
+                open(DEX, "rb").read() != open(DEX_HOST, "rb").read():
+            os.makedirs(os.path.dirname(DEX_HOST), exist_ok=True)
+            shutil.copyfile(DEX, DEX_HOST)
+            os.chmod(DEX_HOST, 0o644)
+        return True
+    except OSError as e:
+        log(f"cannot copy the location helper into Waydroid: {e}")
+        return False
+
+
+def fmt(v):
+    return "nan" if v is None else f"{v:.2f}"
+
+
+class Helper:
+    """felix.FelixLocation inside Android: one 'L lat lon acc alt speed bearing' per line."""
+    # first as root (caller package "root"), then as the shell user through su
+    MODES = [("root", f"CLASSPATH={DEX_ANDROID} exec app_process /system/bin felix.FelixLocation root"),
+             ("shell user", f"su 2000 -c 'CLASSPATH={DEX_ANDROID} exec app_process /system/bin "
+                            f"felix.FelixLocation com.android.shell'")]
+
+    def __init__(self, mode):
+        self.name, cmd = self.MODES[mode]
+        self.p = subprocess.Popen(["waydroid", "shell", "--", "sh", "-c", cmd],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
+        self.out = Lines(self.p.stdout)
+        self.ok = False
+        self.failed = None
+
+    def send(self, fix):
+        lat, lon, acc, alt, speed, bearing = fix
+        try:
+            self.p.stdin.write(f"L {lat:.7f} {lon:.7f} {acc:.1f} {fmt(alt)} {fmt(speed)} "
+                               f"{fmt(bearing)}\n".encode())
+            self.p.stdin.flush()
+        except OSError:
+            self.failed = "helper exited"
+            return
+        self.poll(0.3 if not self.ok else 0)
+
+    def poll(self, timeout):
+        if select.select([self.out.fd], [], [], timeout)[0]:
+            lines = self.out.read()
+            if lines is None:
+                self.failed = self.failed or "helper exited"
+                return
+            for l in lines:
+                if l.startswith("ERR"):
+                    self.failed = l[4:].strip()[:200]
+                elif l.strip() == "OK":
+                    self.ok = True
+        if self.p.poll() is not None and not self.failed:
+            self.failed = "helper exited"
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.p.terminate()
+            self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
 class Reader:
-    """qmlscene running waydroid-gps.qml as phablet, printing 'POS lat lon acc'."""
+    """qmlscene running waydroid-gps.qml as phablet, printing
+    'POS lat lon acc alt speed bearing' (the last three may be "nan")."""
     def __init__(self):
         pw = pwd.getpwnam(USER)
         env = {"PATH": "/usr/bin:/bin", "HOME": pw.pw_dir, "QT_QPA_PLATFORM": "offscreen",
@@ -115,7 +200,8 @@ class Reader:
         self.dead = False
 
     def wait(self, timeout):
-        """Newest position (lat, lon, acc) received within timeout, or None."""
+        """Newest position (lat, lon, acc, alt, speed, bearing) received within
+        timeout, or None; alt, speed and bearing are None when unknown."""
         fix = None
         if select.select([self.out.fd], [], [], timeout)[0]:
             lines = self.out.read()
@@ -130,7 +216,15 @@ class Reader:
                         lat, lon, acc = float(f[i + 1]), float(f[i + 2]), float(f[i + 3])
                     except (IndexError, ValueError):
                         continue
-                    fix = (lat, lon, acc if acc > 0 else 20.0)
+                    extra = []
+                    for v in f[i + 4:i + 7]:
+                        try:
+                            x = float(v)
+                            extra.append(None if x != x else x)   # nan -> None
+                        except ValueError:
+                            extra.append(None)
+                    extra += [None] * (3 - len(extra))
+                    fix = (lat, lon, acc if acc > 0 else 20.0, *extra)
         return fix
 
     def close(self):
@@ -143,12 +237,16 @@ class Reader:
 
 def main():
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
-    shell = reader = None
+    shell = reader = helper = None
+    helper_mode = 0
+    helper_retry_at = 0.0
     last_req = -GRACE
     next_check = 0.0
     try:
         while True:
             if not container_running():
+                if helper:
+                    helper.close(); helper = None
                 if reader:
                     reader.close(); reader = None
                 if shell:
@@ -185,6 +283,8 @@ def main():
                 log("an Android app asked for gps: reading the phone's position")
             elif not want and reader is not None:
                 reader.close(); reader = None
+                if helper:
+                    helper.close(); helper = None
                 log("no gps request in Waydroid: GPS released")
 
             if reader is None:
@@ -196,11 +296,31 @@ def main():
                 log("position reader stopped; restarting it")
                 continue
             if fix:
-                lat, lon, acc = fix
+                if helper is None and time.monotonic() >= helper_retry_at and install_dex():
+                    helper = Helper(helper_mode)
+                if helper is not None:
+                    helper.send(fix)
+                    if helper.failed:
+                        log(f"location helper ({helper.name}) failed: {helper.failed}")
+                        helper.close(); helper = None
+                        helper_mode += 1
+                        if helper_mode >= len(Helper.MODES):
+                            helper_mode = 0
+                            helper_retry_at = time.monotonic() + HELPER_RETRY
+                            log("no location helper: positions without speed for now")
+                    elif helper.ok and not getattr(helper, "announced", False):
+                        helper.announced = True
+                        log(f"location helper ({helper.name}) running: speed and bearing on")
+                        continue
+                    elif helper.ok:
+                        continue
+                lat, lon, acc = fix[:3]
                 if shell.run(f"cmd location providers set-test-provider-location gps "
                              f"--location {lat:.7f},{lon:.7f} --accuracy {acc:.1f}") is None:
                     shell.close(); shell = None
     finally:
+        if helper:
+            helper.close()
         if reader:
             reader.close()
         if shell:
