@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+# Felix: pass SMS received by Ubuntu Touch on to Waydroid's Android.
+#
+# Waydroid has no modem, so Android apps that wait for a verification code by
+# SMS and only read it automatically (MB WAY and others using Google Play
+# services' SMS Retriever / SMS User Consent) never see it. This service listens
+# for ofono's IncomingMessage signal on the system bus and, while Waydroid is
+# running, hands the message to a small helper run inside Android with
+# app_process (felix.FelixSms in felix-sms.dex), which broadcasts it as a normal
+# SMS_RECEIVED. The SMS still arrives in Ubuntu Touch's Messaging app as usual.
+#
+# What is forwarded (first word of ~phablet/.config/felix/waydroid-sms):
+#   codes  (default) only messages that contain a 4-8 digit code
+#   all    every incoming SMS
+#   off    nothing
+# Sender and text are never written to the log.
+#
+# By hand:
+#   felix-waydroid-sms --last            forward the newest received SMS again
+#   felix-waydroid-sms --test FROM TEXT  forward a made-up message
+import base64, os, re, shutil, sqlite3, subprocess, sys
+
+DEX = "/usr/share/felix/felix-sms.dex"
+DEX_HOST = "/home/phablet/.local/share/waydroid/data/local/tmp/felix-sms.dex"
+DEX_ANDROID = "/data/local/tmp/felix-sms.dex"
+CONFIG = "/home/phablet/.config/felix/waydroid-sms"
+HISTORY = "/home/phablet/.local/share/history-service/history.sqlite"
+CODE = re.compile(r"(?<!\d)\d{4,8}(?!\d)")
+
+
+def log(msg):
+    print("felix-waydroid-sms: " + msg, flush=True)
+
+
+def mode():
+    try:
+        with open(CONFIG) as f:
+            w = f.read().split()
+        if w and w[0] in ("codes", "all", "off"):
+            return w[0]
+    except OSError:
+        pass
+    return "codes"
+
+
+def android_ready():
+    try:
+        out = subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                             capture_output=True, text=True, timeout=10).stdout
+        if out.strip() != "RUNNING":
+            return False
+        out = subprocess.run(["waydroid", "shell", "--", "getprop", "sys.boot_completed"],
+                             capture_output=True, text=True, timeout=15).stdout
+        return out.strip() == "1"
+    except Exception:
+        return False
+
+
+def install_dex():
+    if not os.path.exists(DEX):
+        log(f"{DEX} missing")
+        return False
+    try:
+        if not os.path.exists(DEX_HOST) or \
+                open(DEX, "rb").read() != open(DEX_HOST, "rb").read():
+            os.makedirs(os.path.dirname(DEX_HOST), exist_ok=True)
+            shutil.copyfile(DEX, DEX_HOST)
+            os.chmod(DEX_HOST, 0o644)
+        return True
+    except OSError as e:
+        log(f"cannot copy the helper into Waydroid: {e}")
+        return False
+
+
+def forward(sender, text, check_mode=True):
+    m = mode() if check_mode else "all"
+    if m == "off" or (m == "codes" and not CODE.search(text)):
+        log(f"SMS not forwarded (mode {m})")
+        return False
+    if not android_ready():
+        log("SMS not forwarded: Waydroid is not running")
+        return False
+    if not install_dex():
+        return False
+    b = lambda s: base64.b64encode(s.encode()).decode()
+    line = f"S {b(sender or '?')} {b(text)}\n"
+    cmd = (f"app=$(settings get secure sms_default_application 2>/dev/null); "
+           f"CLASSPATH={DEX_ANDROID} exec app_process /system/bin felix.FelixSms \"$app\"")
+    try:
+        p = subprocess.run(["waydroid", "shell", "--", "sh", "-c", cmd], input=line,
+                           capture_output=True, text=True, timeout=60)
+        res = [l for l in p.stdout.splitlines() if l.startswith(("OK", "ERR"))]
+    except subprocess.TimeoutExpired:
+        res = ["ERR timeout"]
+    r = res[-1] if res else f"ERR no answer (exit {p.returncode})"
+    log(("SMS forwarded to Android (" + r[3:] + " part(s))") if r.startswith("OK") else "helper: " + r)
+    return r.startswith("OK")
+
+
+def last_received():
+    c = sqlite3.connect(f"file:{HISTORY}?mode=ro", uri=True)
+    row = c.execute("select senderId, message from text_events where senderId != 'self' "
+                    "order by timestamp desc limit 1").fetchone()
+    c.close()
+    return row
+
+
+def listen():
+    from gi.repository import Gio, GLib
+
+    def on_signal(conn, sender, path, iface, member, params):
+        try:
+            text, info = params.unpack()
+            forward(str(info.get("Sender", "")), text)
+        except Exception as e:
+            log(f"error: {e}")
+
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    for member in ("IncomingMessage", "ImmediateMessage"):
+        bus.signal_subscribe("org.ofono", "org.ofono.MessageManager", member, None, None,
+                             Gio.DBusSignalFlags.NONE, on_signal)
+    log(f"listening for SMS (mode {mode()})")
+    GLib.MainLoop().run()
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["--last"]:
+        row = last_received()
+        if not row:
+            sys.exit("no received SMS found")
+        sys.exit(0 if forward(row[0], row[1], check_mode=False) else 1)
+    if a[:1] == ["--test"] and len(a) == 3:
+        sys.exit(0 if forward(a[1], a[2], check_mode=False) else 1)
+    if a:
+        sys.exit(__doc__ if __doc__ else "usage: felix-waydroid-sms [--last | --test FROM TEXT]")
+    listen()
+
+
+if __name__ == "__main__":
+    main()

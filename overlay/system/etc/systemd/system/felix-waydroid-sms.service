@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: pass incoming SMS on to Waydroid (verification codes)
+After=ofono.service waydroid-container.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-waydroid-sms
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
