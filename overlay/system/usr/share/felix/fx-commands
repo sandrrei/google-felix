@@ -8,6 +8,8 @@ Waydroid: apps kept active, screen off    | felix-waydroid-apps
 Waydroid: apply that list now             | sudo /usr/libexec/felix/felix-waydroid-power apply
 Waydroid: who has the camera              | /usr/libexec/felix/felix-waydroid-camera status; journalctl -u felix-waydroid-camera-follow -n 5 --no-pager
 Waydroid: recent Android errors           | sudo waydroid shell -- logcat -d -b crash,main -t 400 | grep -E " E |FATAL" | tail -25
+Waydroid: back up (checks space first)     | felix-waydroid-backup backup
+Waydroid: restore a backup                | felix-waydroid-backup restore
 Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
 Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
 Mobile data: restart the network indicator (missing icon) | systemctl --user restart lomiri-indicator-network.service

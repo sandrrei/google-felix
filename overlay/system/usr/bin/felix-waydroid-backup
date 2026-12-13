@@ -1,0 +1,127 @@
+#!/bin/bash
+# felix-waydroid-backup - back up and restore the whole of Waydroid.
+#
+# A backup holds the two folders Waydroid needs, with numeric owners, modes,
+# ACLs and SELinux xattrs (without them Android does not boot after a restore):
+#   /var/lib/waydroid                     images, overlay (Magisk etc.), LXC config
+#   /home/phablet/.local/share/waydroid   Android /data: apps, accounts, /data/adb
+# Backups go to ~/waydroid-backups/waydroid-YYYYmmdd-HHMM.tgz, each with a
+# .info file (size before compression, date) used for the space checks.
+#
+# Usage: felix-waydroid-backup backup     check space, stop Waydroid, back up, start again
+#        felix-waydroid-backup restore    choose a backup, stop Waydroid, restore, start again
+#        felix-waydroid-backup list       list the backups
+# The folders replaced by a restore are kept as *.before-restore-<date> until
+# you delete them (the command to do so is printed at the end).
+set -u
+DIR=/home/phablet/waydroid-backups
+SYS=/var/lib/waydroid
+DATA=/home/phablet/.local/share/waydroid
+MARGIN=$((1024 * 1024 * 1024))     # keep 1 GB free on top of the estimate
+TAR_OPTS=(--numeric-owner --xattrs "--xattrs-include=*" --acls)
+
+say() { printf '%s\n' "$*"; }
+die() { say "ERROR: $*"; exit 1; }
+human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 bytes"; }
+free_bytes() { df -B1 --output=avail "$1" | tail -1 | tr -d ' '; }
+compressor() { command -v pigz >/dev/null && echo pigz || echo gzip; }
+
+was_running=0
+stop_waydroid() {
+    systemctl is-active --quiet waydroid-container && was_running=1
+    say "Stopping Waydroid..."
+    waydroid session stop >/dev/null 2>&1
+    sudo systemctl stop waydroid-container || die "could not stop waydroid-container"
+}
+start_waydroid() {
+    if [ "$was_running" = 1 ]; then
+        say "Starting Waydroid again..."
+        sudo systemctl start waydroid-container
+    fi
+}
+
+do_list() {
+    ls -1t "$DIR"/waydroid-*.tgz 2>/dev/null | while read -r f; do
+        printf '%s  %s\n' "$(du -h "$f" | cut -f1)" "$(basename "$f")"
+    done
+}
+
+do_backup() {
+    [ -d "$SYS" ] && [ -d "$DATA" ] || die "Waydroid folders not found ($SYS, $DATA)"
+    mkdir -p "$DIR"
+    say "Measuring Waydroid (this can take a minute)..."
+    need=$(sudo du -sb "$SYS" "$DATA" | awk '{s += $1} END {print s}')
+    free=$(free_bytes "$DIR")
+    say "Waydroid: $(human "$need") (before compression); free in $DIR: $(human "$free")"
+    # Worst case the archive is as big as the data (photos and videos do not compress).
+    [ "$free" -gt $((need + MARGIN)) ] || die "not enough space: need $(human $((need + MARGIN))), have $(human "$free")"
+    out="$DIR/waydroid-$(date +%Y%m%d-%H%M).tgz"
+    stop_waydroid
+    say "Writing $out with $(compressor) (several minutes, do not close the terminal)..."
+    sudo tar "${TAR_OPTS[@]}" -I "$(compressor)" -cpf "$out.part" -C / \
+        "${SYS#/}" "${DATA#/}" 2> >(grep -v -E "socket ignored" >&2)
+    rc=$?
+    if [ $rc -ne 0 ]; then
+        sudo rm -f "$out.part"
+        start_waydroid
+        die "tar failed (exit $rc); no backup written"
+    fi
+    sudo mv "$out.part" "$out"
+    sudo chown phablet:phablet "$out"
+    printf 'bytes=%s\ndate=%s\n' "$need" "$(date '+%F %T')" > "$out.info"
+    start_waydroid
+    say "Done: $out ($(du -h "$out" | cut -f1))"
+    say "Copy it off the phone from the laptop:  adb pull $out ~/"
+}
+
+do_restore() {
+    mapfile -t files < <(ls -1t "$DIR"/waydroid-*.tgz 2>/dev/null)
+    [ ${#files[@]} -gt 0 ] || die "no backups in $DIR"
+    i=0
+    for f in "${files[@]}"; do
+        i=$((i + 1))
+        printf '%2d  %s  %s\n' "$i" "$(du -h "$f" | cut -f1)" "$(basename "$f")"
+    done
+    printf 'backup to restore (Enter to cancel): '; read -r n
+    [ -z "$n" ] && exit 0
+    case "$n" in *[!0-9]*) die "no backup $n" ;; esac
+    [ "$n" -ge 1 ] && [ "$n" -le ${#files[@]} ] || die "no backup $n"
+    f=${files[$((n - 1))]}
+    need=$(sed -n 's/^bytes=//p' "$f.info" 2>/dev/null)
+    [ -n "$need" ] || need=$(( $(stat -c %s "$f") * 2 ))   # no .info: guess
+    for d in "$SYS" "$DATA"; do
+        free=$(free_bytes "$(dirname "$d")")
+        [ "$free" -gt $((need + MARGIN)) ] || die "not enough space on $(dirname "$d"): need about $(human $((need + MARGIN))), have $(human "$free")"
+    done
+    say "This replaces the current Waydroid with $(basename "$f")."
+    say "The current folders are kept as *.before-restore-<date> until you delete them."
+    printf 'type YES to go on: '; read -r ok
+    [ "$ok" = YES ] || { say "cancelled"; exit 0; }
+    stop_waydroid
+    was_running=1      # always start Waydroid after a restore
+    tag=before-restore-$(date +%Y%m%d-%H%M)
+    for d in "$SYS" "$DATA"; do
+        [ -e "$d" ] && { sudo mv "$d" "$d.$tag" || die "could not move $d aside"; }
+    done
+    say "Restoring (several minutes, do not close the terminal)..."
+    if ! sudo tar "${TAR_OPTS[@]}" -I "$(compressor)" -xpf "$f" -C /; then
+        say "ERROR: restore failed; putting the previous folders back"
+        for d in "$SYS" "$DATA"; do
+            sudo rm -rf "$d"
+            sudo mv "$d.$tag" "$d"
+        done
+        start_waydroid
+        exit 1
+    fi
+    start_waydroid
+    say "Restored $(basename "$f")."
+    say "When Waydroid works, free the space with:"
+    say "  sudo rm -rf $SYS.$tag $DATA.$tag"
+}
+
+case "${1:-}" in
+    backup)  do_backup ;;
+    restore) do_restore ;;
+    list)    do_list ;;
+    *) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 1 ;;
+esac
