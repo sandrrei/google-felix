@@ -1,0 +1,57 @@
+From: Sandro <sandrrei@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 20:30:00 +0000
+Subject: [PATCH] pcie: exynos: keep normal link starts out of dmesg
+
+The PCIe links to the modem (pcie0) and to Wi-Fi (pcie1) are powered down
+when idle and started again many times per minute. Every normal start
+prints four lines to the kernel log, the first one ("OC Initial Status
+check") as an error although it only shows a register before the PHY reset.
+
+Write them to the driver's own log buffer only (/dev/logbuffer_pcie0 and
+/dev/logbuffer_pcie1), and the MSI address as a debug message. The messages
+about real failures ("OC Fail", "Link is not up", ...) are unchanged.
+
+Applies to private/google-modules (kernel-google-gs-6.1-google-modules).
+Not built or tested yet.
+---
+--- a/soc/gs/drivers/pci/controller/dwc-whi/pcie-exynos-rc.c
++++ b/soc/gs/drivers/pci/controller/dwc-whi/pcie-exynos-rc.c
+@@ -3112,8 +3112,8 @@
+ 	bool pll_lock, cdr_lock, oc_done;
+ 	int lock_cnt;
+ retry:
+-	logbuffer_logk(exynos_pcie->log, LOGLEVEL_ERR, "OC Initial Status check: 0x5FC(0x%x)\n",
+-			exynos_phy_read(exynos_pcie, 0x5FC));
++	logbuffer_log(exynos_pcie->log, "OC Initial Status check: 0x5FC(0x%x)",
++		      exynos_phy_read(exynos_pcie, 0x5FC));
+ 
+ 	/* to call eyxnos_pcie_rc_pcie_phy_config() in cal.c file */
+ 	exynos_pcie_rc_assert_phy_reset(pp);
+@@ -3219,7 +3219,7 @@
+ 	if (exynos_pcie->use_cache_coherency)
+ 		exynos_pcie_rc_set_iocc(pp, 1);
+ 
+-	logbuffer_logk(exynos_pcie->log, LOGLEVEL_INFO, "D state: %x, LTSSM: %x",
++	logbuffer_log(exynos_pcie->log, "D state: %x, LTSSM: %x",
+ 		exynos_elbi_read(exynos_pcie, PCIE_PM_DSTATE) & PCIE_PM_DSTATE_MASK,
+ 		exynos_elbi_read(exynos_pcie, PCIE_ELBI_RDLH_LINKUP) & PCIE_ELBI_LTSSM_STATE_MASK);
+ 
+@@ -3275,8 +3275,7 @@
+ 	} else {
+ 		val = exynos_elbi_read(exynos_pcie, PCIE_ELBI_RDLH_LINKUP)
+ 		      & PCIE_ELBI_LTSSM_STATE_MASK;
+-		logbuffer_logk(exynos_pcie->log, LOGLEVEL_INFO, "%s(0x%x)", LINK_STATE_DISP(val),
+-			       val);
++		logbuffer_log(exynos_pcie->log, "%s(0x%x)", LINK_STATE_DISP(val), val);
+ 		link_stats_log_link_up(exynos_pcie, count);
+ 
+ 		save_pma_regs(exynos_pcie);
+@@ -5110,7 +5109,7 @@
+ 	struct exynos_pcie *exynos_pcie = &g_pcie_rc[ch_num];
+ 
+         exynos_pcie->pci->pp.msi_data = msi_ctrl_addr;
+-        dev_info(exynos_pcie->pci->dev, "Updated MSI Control Addr: %pad\n",
++        dev_dbg(exynos_pcie->pci->dev, "Updated MSI Control Addr: %pad\n",
+                 &exynos_pcie->pci->pp.msi_data);
+ 
+         return 0;
