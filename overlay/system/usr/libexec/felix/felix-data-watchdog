@@ -11,12 +11,18 @@
 # This service follows ofonod's log; after "Clearing active context" it waits a
 # little and, if NetworkManager still reports the ril_* device connected, takes
 # that connection down and up again. It also checks once a minute that ofono's
-# internet context is active whenever NetworkManager says ril_* is connected.
+# internet context is active whenever NetworkManager says ril_* is connected,
+# and tries again every MIN_GAP seconds if a reconnect failed.
 import re, subprocess, threading, time
 
 SETTLE = 8          # seconds after ofono's message before checking
 MIN_GAP = 120       # seconds between two reconnects
+SELF_UP = 15        # seconds for lomiri-indicator-network to reconnect by itself
+REFUSED = 20        # refused data calls in 2 minutes that count as "stuck"
+OFONO_GAP = 1800    # seconds between two restarts of ofono
+last_ofono = 0.0
 last_bounce = 0.0
+retry_con = None    # connection that we took down and that did not come up again
 lock = threading.Lock()
 
 
@@ -49,12 +55,86 @@ def ofono_internet_active(modem):
     if not out:
         return None
     seen = False
-    for ctx in out.split("(objectpath ")[1:]:
+    # gdbus writes "objectpath" only before the first path of the list, so split
+    # on the paths. Splitting on "objectpath" put all contexts in one piece, and
+    # an active IMS context (VoLTE) passed for an active internet context.
+    for ctx in re.split(r"\((?:objectpath )?'/", out)[1:]:
         if "'Type': <'internet'>" in ctx:
             seen = True
             if "'Active': <true>" in ctx:
                 return True
     return False if seen else None
+
+
+def ofono_data_wanted(modem):
+    """True if mobile data is switched on and the phone has a data network."""
+    out = run(["gdbus", "call", "--system", "--dest", "org.ofono",
+               "--object-path", "/" + modem,
+               "--method", "org.ofono.ConnectionManager.GetProperties"])
+    return "'Powered': <true>" in out and "'Attached': <true>" in out
+
+
+def connect(dev, con):
+    """Wait until con is up again; if it stays down, remember it for retry().
+
+    lomiri-indicator-network brings the connection back as soon as it goes down.
+    An "up" of our own on top of that cuts the new data call and opens another
+    one, and then it can take from 8 s to more than a minute until traffic flows
+    (2026-12-16), so only do it if nobody else did."""
+    global retry_con
+    for _ in range(SELF_UP):
+        if nm_ril():
+            break
+        time.sleep(1)
+    else:
+        run(["nmcli", "connection", "up", "id", con], 60)
+    ril = nm_ril()
+    retry_con = None if ril else (dev, con)
+    log("'%s' is %s" % (con, "up again" if ril else "NOT up yet, trying again later"))
+
+
+def restart_stuck_ofono():
+    """The modem can refuse every data call (status 2253) while ofono asks again
+    about 12 times a second. Seen 2026-12-16; flight mode did not help, a
+    restart of ofono did. Never during a call."""
+    global last_ofono
+    if last_ofono and time.time() - last_ofono < OFONO_GAP:
+        return False
+    refused = run(["journalctl", "-t", "ofonod", "--since", "-2min", "-o", "cat",
+                   "--no-pager"]).count("data call status 2253")
+    if refused < REFUSED:
+        return False
+    for modem in ("ril_0", "ril_1"):
+        calls = run(["gdbus", "call", "--system", "--dest", "org.ofono",
+                     "--object-path", "/" + modem,
+                     "--method", "org.ofono.VoiceCallManager.GetCalls"])
+        if "/voicecall" in calls:
+            log("data calls refused, but there is a phone call: not restarting ofono")
+            return False
+    last_ofono = time.time()
+    log("%d data calls refused in 2 minutes: restarting ofono" % refused)
+    run(["systemctl", "restart", "ofono"], 60)
+    return True
+
+
+def retry():
+    """After a failed reconnect NetworkManager reports the device disconnected
+    and does not try again by itself, so check() would never see it."""
+    global last_bounce, retry_con
+    with lock:
+        if not retry_con:
+            return
+        if nm_ril():
+            retry_con = None
+            return
+        dev, con = retry_con
+        if time.time() - last_bounce < MIN_GAP or not ofono_data_wanted(dev):
+            return
+        last_bounce = time.time()
+        if restart_stuck_ofono():
+            return      # the next round looks at the result
+        log("trying '%s' on %s again" % (con, dev))
+        connect(dev, con)
 
 
 def bounce(reason):
@@ -70,9 +150,7 @@ def bounce(reason):
         last_bounce = time.time()
         log("%s: reconnecting '%s' on %s" % (reason, con, dev))
         run(["nmcli", "connection", "down", "id", con], 30)
-        time.sleep(2)
-        run(["nmcli", "connection", "up", "id", con], 60)
-        log("'%s' is %s" % (con, "up again" if nm_ril() else "NOT up yet"))
+        connect(dev, con)
 
 
 def check(reason):
@@ -88,6 +166,7 @@ def periodic():
     while True:
         time.sleep(60)
         check("periodic check")
+        retry()
 
 
 def follow_ofono():
