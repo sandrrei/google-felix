@@ -12,6 +12,8 @@ Waydroid: back up (checks space first)     | felix-waydroid-backup backup
 Waydroid: restore a backup                | felix-waydroid-backup restore
 Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
 Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
+Android Auto: bridge on                   | sudo systemctl start felix-aa-wireless; sleep 1; systemctl is-active felix-aa-wireless
+Android Auto: bridge off (until reboot)   | sudo systemctl stop felix-aa-wireless; systemctl is-active felix-aa-wireless
 Mobile data: restart the network indicator (missing icon) | systemctl --user restart lomiri-indicator-network.service
 Mobile data: watchdog log                 | journalctl -u felix-data-watchdog -n 10 --no-pager
 USB: no adb/USB network after a reboot -> USB 2 | echo high-speed | sudo tee /sys/devices/platform/11210000.usb/force_speed; sleep 4; cat /sys/class/udc/11210000.dwc3/state
