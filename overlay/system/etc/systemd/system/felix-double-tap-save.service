@@ -1,0 +1,6 @@
+[Unit]
+Description=Felix: save the choice of double tap to wake
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-double-tap save

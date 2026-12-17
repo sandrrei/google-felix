@@ -20,3 +20,6 @@ felix:
     - /usr/libexec/repowerd/interactive
   RepowerdScriptPerfBoostSustained:
     - /usr/libexec/repowerd/sustained
+  # Switch file, see felix-double-tap; the taps are counted in sensorfw
+  # (a string, not a list: libdeviceinfo 0.2.4 does not read lists here)
+  DoubleTapToWake: "/run/felix/double-tap-to-wake|1|0"

@@ -1,0 +1,72 @@
+#!/bin/bash
+# felix: who answers the car's Android Auto, Waydroid or Ubuntu Touch.
+#
+#   felix-aa-mode ut         Ubuntu Touch applications (linauto-ubuntu-touch, in
+#                            ~/linauto-ut); runs here, Ctrl+C goes back to Waydroid
+#   felix-aa-mode waydroid   Android Auto in Waydroid (also after a crash, or when
+#                            the Terminal was closed while the other one was running)
+#   felix-aa-mode            which one is on
+#
+# Waydroid is the one that starts by itself at boot (felix-aa-wireless.service).
+# Run it as phablet, not with sudo. The name must not contain the name of the
+# bridge: the scripts of linauto look for another running bridge by name.
+APP=${LINAUTO_DIR:-$HOME/linauto-ut}
+export PULSE_SERVER=unix:/run/user/$(id -u)/pulse/native
+
+# pid of the bridge started by 4-car.sh, if it is running
+app_bridge() {
+    local p; p=$(cat "$APP/run/bridge.pid" 2>/dev/null) || return 1
+    [ -n "$p" ] && grep -aq 'bridge/felix-aa-wireless' "/proc/$p/cmdline" 2>/dev/null && echo "$p"
+}
+app_scripts() { pgrep -u "$(id -u)" -f 'bash (4-)?car\.sh|bash .*/linauto-ut/car\.sh' >/dev/null; }
+app_session() { pgrep -x linauto-session >/dev/null; }
+
+stop_app() {
+    local p i m
+    if p=$(app_bridge); then
+        echo "Ending the Ubuntu Touch session..."
+        sudo kill -TERM "$p"
+        # its own scripts put the sound back and start the other bridge
+        for i in $(seq 30); do app_scripts || break; sleep 1; done
+        if p=$(app_bridge); then sudo kill -KILL "$p"; fi
+    fi
+    if app_session; then        # left behind: the Terminal was closed
+        pkill -INT -x linauto-session
+        for i in 1 2 3 4 5; do app_session || break; sleep 1; done
+        pkill -KILL -x linauto-session
+    fi
+    for m in $(pactl list short modules 2>/dev/null | awk '/sink_name=linauto_media/{print $1}'); do
+        pactl unload-module "$m"
+    done
+}
+
+case "${1:-status}" in
+    ut)
+        [ -f "$APP/car.sh" ] || {
+            echo "Not installed: $APP/car.sh"
+            echo "Get it from https://github.com/sandrrei/linauto-ubuntu-touch"; exit 1; }
+        if app_bridge >/dev/null && app_scripts; then
+            echo "Already running, in another Terminal."; exit 1
+        fi
+        sudo -v || exit 1
+        stop_app
+        trap : INT              # Ctrl+C is for car.sh; then go on here
+        (cd "$APP" && bash car.sh)
+        # car.sh does this only if the Waydroid bridge was on before
+        sudo systemctl start felix-aa-wireless
+        "$0" status
+        ;;
+    waydroid)
+        sudo -v || exit 1
+        stop_app
+        sudo systemctl start felix-aa-wireless
+        sleep 1
+        exec "$0" status
+        ;;
+    status)
+        if app_bridge >/dev/null; then echo "Android Auto in the car: Ubuntu Touch applications"
+        elif systemctl is-active -q felix-aa-wireless; then echo "Android Auto in the car: Waydroid"
+        else echo "Android Auto in the car: nobody (felix-aa-mode waydroid to start it)"; fi
+        ;;
+    *) echo "usage: felix-aa-mode [ut|waydroid|status]"; exit 1 ;;
+esac

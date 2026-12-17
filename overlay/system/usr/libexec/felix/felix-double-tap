@@ -1,0 +1,44 @@
+#!/bin/sh
+# felix: double tap to wake, on and off.
+#
+#   felix-double-tap            show the state
+#   felix-double-tap on | off   switch it (as System Settings does)
+#   felix-double-tap prepare    make the switch file from the saved choice (at boot)
+#   felix-double-tap save       save the choice (when the switch file changes)
+#
+# The switch is a file in /run that repowerd writes (DoubleTapToWake in
+# felix.yaml) and sensorfw watches. The choice is kept in
+# ~phablet/.config/felix/double-tap. Off by default.
+set -u
+
+ROOT=${FELIX_ROOT:-}
+SWITCH=$ROOT/run/felix/double-tap-to-wake
+CONF=$ROOT/home/phablet/.config/felix/double-tap
+
+is_on() { [ "$(cat "$1" 2>/dev/null)" = 1 ]; }
+
+case "${1:-status}" in
+    prepare)
+        # run by repowerd and by sensorfwd before they start, maybe at the same time
+        [ -e "$SWITCH" ] && exit 0
+        mkdir -p "$(dirname "$SWITCH")"
+        if is_on "$CONF"; then echo 1 > "$SWITCH.$$"; else echo 0 > "$SWITCH.$$"; fi
+        chmod 644 "$SWITCH.$$"
+        mv -n "$SWITCH.$$" "$SWITCH"
+        rm -f "$SWITCH.$$"
+        ;;
+    save)
+        if is_on "$SWITCH"; then new=1; else new=0; fi
+        [ "$(cat "$CONF" 2>/dev/null)" = "$new" ] && exit 0
+        mkdir -p "$(dirname "$CONF")"
+        echo "$new" > "$CONF"
+        chown phablet:phablet "$(dirname "$CONF")" "$CONF" 2>/dev/null
+        echo "felix-double-tap: saved $new"
+        ;;
+    on)  echo 1 > "$SWITCH" && echo "double tap to wake: on" ;;
+    off) echo 0 > "$SWITCH" && echo "double tap to wake: off" ;;
+    status)
+        if is_on "$SWITCH"; then echo "double tap to wake: on"; else echo "double tap to wake: off"; fi
+        ;;
+    *) echo "usage: felix-double-tap [on|off|status]"; exit 1 ;;
+esac

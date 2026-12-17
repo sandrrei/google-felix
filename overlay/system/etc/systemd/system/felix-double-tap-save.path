@@ -1,0 +1,8 @@
+[Unit]
+Description=Felix: watch the switch of double tap to wake
+
+[Path]
+PathChanged=/run/felix/double-tap-to-wake
+
+[Install]
+WantedBy=multi-user.target

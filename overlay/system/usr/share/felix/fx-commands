@@ -14,6 +14,9 @@ Waydroid: back up (checks space first)     | felix-waydroid-backup backup
 Waydroid: restore a backup                | felix-waydroid-backup restore
 Waydroid: pass SMS codes on to Android (on) | mkdir -p ~/.config/felix; echo codes > ~/.config/felix/waydroid-sms; echo on
 Waydroid: pass SMS codes on to Android (off) | mkdir -p ~/.config/felix; echo off > ~/.config/felix/waydroid-sms; echo off
+Car: Ubuntu Touch applications (our app) | /usr/libexec/felix/felix-aa-mode ut
+Car: Android Auto from Waydroid          | /usr/libexec/felix/felix-aa-mode waydroid
+Car: which one is on                     | /usr/libexec/felix/felix-aa-mode status
 Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
 Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
 Android Auto: bridge on                   | sudo systemctl start felix-aa-wireless; sleep 1; systemctl is-active felix-aa-wireless
@@ -26,6 +29,9 @@ Battery: failed suspends (count)          | cat /sys/power/suspend_stats/success
 Battery: health, cycles, charge limit     | sudo /usr/libexec/felix/felix-charge-limit status
 Battery: stop charging at 80 % (on)       | sudo /usr/libexec/felix/felix-charge-limit 80
 Battery: charge to 100 % (limit off)      | sudo /usr/libexec/felix/felix-charge-limit off
+Screen: double tap to wake (state)        | /usr/libexec/felix/felix-double-tap status
+Screen: double tap to wake (on)           | sudo /usr/libexec/felix/felix-double-tap on
+Screen: double tap to wake (off)          | sudo /usr/libexec/felix/felix-double-tap off
 Brightness: both panels now               | grep . /sys/class/backlight/panel*-backlight/brightness
 System: errors of the last 10 min         | journalctl -p err --since "-10min" --no-pager | tail -25
 System: restart Lomiri (safe, closes apps) | sudo systemd-run --unit=felix-lomiri-restart sh -c 'systemctl stop lightdm; setprop ctl.restart vendor.hwcomposer-3; sleep 4; systemctl start lightdm'
