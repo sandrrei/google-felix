@@ -1,5 +1,7 @@
 # fx: "description | command" (one per line; lines starting with # are ignored)
 # Copy this file to ~/.fx-commands to make your own list.
+Help: write a report about a problem (to share) | felix-report
+Help: report about Waydroid only           | felix-report waydroid
 Waydroid: status                          | waydroid status
 Waydroid: open the full UI                | waydroid show-full-ui
 Waydroid: unstick a window stuck on an app | sudo waydroid shell -- setprop waydroid.active_apps Waydroid
@@ -10,6 +12,8 @@ Waydroid: who has the camera              | /usr/libexec/felix/felix-waydroid-ca
 Waydroid: recent Android errors           | sudo waydroid shell -- logcat -d -b crash,main -t 400 | grep -E " E |FATAL" | tail -25
 Waydroid: back up (checks space first)     | felix-waydroid-backup backup
 Waydroid: restore a backup                | felix-waydroid-backup restore
+Waydroid: pass SMS codes on to Android (on) | mkdir -p ~/.config/felix; echo codes > ~/.config/felix/waydroid-sms; echo on
+Waydroid: pass SMS codes on to Android (off) | mkdir -p ~/.config/felix; echo off > ~/.config/felix/waydroid-sms; echo off
 Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
 Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
 Android Auto: bridge on                   | sudo systemctl start felix-aa-wireless; sleep 1; systemctl is-active felix-aa-wireless
@@ -19,6 +23,9 @@ Mobile data: watchdog log                 | journalctl -u felix-data-watchdog -n
 USB: no adb/USB network after a reboot -> USB 2 | echo high-speed | sudo tee /sys/devices/platform/11210000.usb/force_speed; sleep 4; cat /sys/class/udc/11210000.dwc3/state
 Battery: %, current and state             | echo "$(cat /sys/class/power_supply/battery/capacity)% $(( $(cat /sys/class/power_supply/battery/current_now) / 1000 )) mA $(cat /sys/class/power_supply/battery/status)"
 Battery: failed suspends (count)          | cat /sys/power/suspend_stats/success /sys/power/suspend_stats/fail /sys/power/suspend_stats/last_failed_dev
+Battery: health, cycles, charge limit     | sudo /usr/libexec/felix/felix-charge-limit status
+Battery: stop charging at 80 % (on)       | sudo /usr/libexec/felix/felix-charge-limit 80
+Battery: charge to 100 % (limit off)      | sudo /usr/libexec/felix/felix-charge-limit off
 Brightness: both panels now               | grep . /sys/class/backlight/panel*-backlight/brightness
 System: errors of the last 10 min         | journalctl -p err --since "-10min" --no-pager | tail -25
 System: restart Lomiri (safe, closes apps) | sudo systemd-run --unit=felix-lomiri-restart sh -c 'systemctl stop lightdm; setprop ctl.restart vendor.hwcomposer-3; sleep 4; systemctl start lightdm'

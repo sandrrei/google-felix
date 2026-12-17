@@ -13,8 +13,15 @@
 # that connection down and up again. It also checks once a minute that ofono's
 # internet context is active whenever NetworkManager says ril_* is connected,
 # and tries again every MIN_GAP seconds if a reconnect failed.
-import re, subprocess, threading, time
+#
+# Third job: NetworkManager's dnsmasq sometimes refuses every name after the
+# phone moved from Wi-Fi to mobile data; see watch_dns().
+import re, socket, struct, subprocess, threading, time
 
+DNS_LOCAL = "127.0.1.1"     # NetworkManager's dnsmasq
+DNS_EVERY = 300     # seconds between two checks without a reason
+DNS_GAP = 600       # seconds to wait after three useless reloads in a row
+dns_changed = threading.Event()
 SETTLE = 8          # seconds after ofono's message before checking
 MIN_GAP = 120       # seconds between two reconnects
 SELF_UP = 15        # seconds for lomiri-indicator-network to reconnect by itself
@@ -153,6 +160,65 @@ def bounce(reason):
         connect(dev, con)
 
 
+def dns_code():
+    """Answer code of NetworkManager's dnsmasq, None without an answer."""
+    q = struct.pack(">6H", 0x4658, 0x100, 1, 0, 0, 0)
+    q += b"".join(bytes([len(p)]) + p for p in b"connectivity-check.ubuntu.com".split(b".")) + b"\0\0\1\0\1"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(5)
+        try:
+            s.sendto(q, (DNS_LOCAL, 53))
+            return s.recv(2048)[3] & 15
+        except (OSError, IndexError):
+            return None
+
+
+def dns_broken():
+    """dnsmasq refuses (code 5) although there is a default route and
+    NetworkManager knows name servers. It answers that by itself: no request
+    leaves the phone. Asked twice, the first time it may be reconfiguring."""
+    for _ in range(2):
+        if dns_code() != 5:
+            return False
+        time.sleep(2)
+    return bool(run(["ip", "-4", "route", "show", "default"]).strip()) and \
+        "DNS[" in run(["nmcli", "device", "show"])
+
+
+def watch_dns():
+    """Seen 2026-12-16 after Wi-Fi was switched off: mobile data and the
+    operator's name servers worked, but dnsmasq, which had these servers set
+    "via rmnet0", refused every name in 0 ms until it was restarted."""
+    useless = 0
+    while True:
+        changed = dns_changed.wait(DNS_EVERY)
+        time.sleep(4 if changed else 0)     # several changes come together
+        dns_changed.clear()
+        if not dns_broken():
+            useless = 0
+            continue
+        log("dnsmasq refuses all names although there are name servers: restarting it")
+        run(["nmcli", "general", "reload", "dns-full"], 30)
+        time.sleep(3)
+        ok = dns_code() not in (5, None)
+        log("names work again" if ok else "names still do not work")
+        dns_changed.clear()                 # our own restart
+        useless = 0 if ok else useless + 1
+        if useless:
+            time.sleep(DNS_GAP if useless >= 3 else 20)
+            dns_changed.set()
+
+
+def follow_dnsmasq():
+    while True:
+        p = subprocess.Popen(["journalctl", "-f", "-n", "0", "-o", "cat", "-t", "dnsmasq"],
+                             stdout=subprocess.PIPE, text=True)
+        for line in p.stdout:
+            if "upstream servers" in line or "using nameserver" in line:
+                dns_changed.set()
+        time.sleep(10)
+
+
 def check(reason):
     ril = nm_ril()
     if not ril:
@@ -186,4 +252,6 @@ def follow_ofono():
 
 if __name__ == "__main__":
     threading.Thread(target=periodic, daemon=True).start()
+    threading.Thread(target=watch_dns, daemon=True).start()
+    threading.Thread(target=follow_dnsmasq, daemon=True).start()
     follow_ofono()

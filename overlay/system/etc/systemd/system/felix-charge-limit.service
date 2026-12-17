@@ -1,0 +1,9 @@
+[Unit]
+Description=Felix: stop charging at the level the user chose
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-charge-limit apply
+
+[Install]
+WantedBy=multi-user.target

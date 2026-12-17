@@ -1,0 +1,158 @@
+#!/usr/bin/python3
+"""felix-report - collect what is needed to look into a problem, in one file.
+
+  felix-report            everything
+  felix-report TOPIC      system | waydroid | network | display | battery
+
+The report stays on the phone (~/Documents); nothing is sent. Addresses, phone
+and SIM numbers, positions, Wi-Fi and Bluetooth names are replaced, but no
+filter is perfect: READ THE FILE before you share it.
+"""
+import datetime, os, re, subprocess, sys
+
+ANDROID = "sudo lxc-attach -n android -- "
+WD = "sudo waydroid shell -- "
+TAIL = 150
+NOISY = {"errors since boot", "kernel warnings", "Android errors"}
+
+SECTIONS = [
+    ("system", "version", "grep -E '^(PRETTY_NAME|VERSION)=' /etc/os-release; system-image-cli -i 2>/dev/null; uname -r; uptime"),
+    ("system", "Android side", ANDROID + "/system/bin/getprop ro.vendor.build.fingerprint"),
+    ("system", "space and memory", "df -h / /home /userdata 2>/dev/null; free -m"),
+    ("system", "failed services", "systemctl --failed --no-pager --plain; systemctl --user --failed --no-pager --plain"),
+    ("system", "felix services", "systemctl list-units 'felix-*' --all --no-pager --plain"),
+    ("system", "crashes since boot", "sudo journalctl -b --no-pager -o short | grep -E 'code=(dumped|killed)|SEGV|ABRT' | grep -v 'felix-report' | tail -40"),
+    ("system", "errors since boot", "sudo journalctl -b -p err --no-pager -o short | tail -20000"),
+    ("system", "kernel warnings", "sudo dmesg --level=emerg,alert,crit,err"),
+    ("display", "panels", "grep . /sys/class/backlight/panel*-backlight/brightness; cat /sys/class/drm/card0-DSI-*/status /sys/class/drm/card0-DSI-*/enabled 2>/dev/null"),
+    ("display", "fold and compositor", "sudo journalctl -b --no-pager -o short | grep -iE 'qtmir.fold|felix-panel-power|felix: rotation|QtCompositor::(start|stop)' | tail -80"),
+    ("battery", "battery", "sudo /usr/libexec/felix/felix-charge-limit status 2>/dev/null; cat /sys/class/power_supply/battery/current_now"),
+    ("battery", "suspend", "grep -H . /sys/power/suspend_stats/success /sys/power/suspend_stats/fail /sys/power/suspend_stats/last_failed_dev"),
+    ("network", "devices", "nmcli -t -f DEVICE,TYPE,STATE device; ip route show default"),
+    ("network", "names resolve", "getent ahostsv4 ubports.com >/dev/null && echo yes || echo no"),
+    ("network", "mobile data", "sudo journalctl -b --no-pager -o short -u felix-data-watchdog | tail -40; sudo journalctl -b --no-pager -o short -t ofonod | tail -40"),
+    ("waydroid", "status", "waydroid status; grep -vE '^$' /var/lib/waydroid/waydroid.cfg"),
+    ("waydroid", "image", "ls -lL --time-style=long-iso /etc/waydroid-extra/images/; find /var/lib/waydroid/overlay -type f 2>/dev/null | head -20"),
+    ("waydroid", "Android power state (ACTIVE with the screen on)", WD + "dumpsys deviceidle get deep; " + WD + "dumpsys deviceidle get light"),
+    ("waydroid", "Android network: address, then name", WD + "ping -c 2 -W 3 1.1.1.1 | tail -2; " + WD + "ping -c 1 -W 3 ubports.com | head -1"),
+    ("waydroid", "video and sound decoders", WD + "dumpsys media.player | grep -oE 'hal name: .*decoder' | sort -u"),
+    ("waydroid", "Android errors", WD + "logcat -d -b crash,main -t 6000 | grep -E ' [EF] |FATAL'"),
+    ("waydroid", "Android Auto bridge", "sudo journalctl -b --no-pager -o short -u felix-aa-wireless | tail -60"),
+]
+
+PATTERNS = [
+    (r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:_-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])", "<mac>"),
+    (r"\b[\w.+-]+@[\w-]+\.[\w.-]*[A-Za-z]\b", "<email>"),
+    (r"(https?://[^/\s\"'<>]+)/[^\s\"'<>]*", r"\1/<path>"),
+    (r"-?\b\d{1,3}\.\d{3,}\s*[,;/ ]\s*-?\d{1,3}\.\d{3,}\b(?!\])", "<position>"),
+    (r"(?i)\b((?:lat|lon|lng|latitude|longitude)\w*[\"']?\s*[=:]?\s*)-?\d+\.\d+", r"\1<position>"),
+    (r"\b(?!127\.|0\.0\.0\.0|255\.)(?:\d{1,3}\.){3}\d{1,3}\b(?!\.\d)", "<ip>"),
+    (r"(?<![\w.-])\+?\d{9,}(?![\w.]*\w)", "<number>"),
+    (r"(?i)\b((?:imsi|imei|iccid|msisdn|serialno|androidboot\.serialno|ssid|bssid|password|passwd|psk|token|secret)[\"']?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)", r"\1<hidden>"),
+]
+
+
+IPV6 = re.compile(r"(?i)(?<![\w:.])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])")
+
+# Names that say nothing about the owner: do not hide them.
+COMMON = {"felix", "lomiri", "ubuntu", "phablet", "pixel", "pixel fold", "google", "android",
+          "waydroid", "hotspot", "bluetooth", "wifi", "wi-fi", "internet", "lo"}
+
+
+def hide_ipv6(m):
+    t = m.group()
+    groups = [g for g in t.split(":") if g]
+    if len(groups) >= 2 and ("::" in t or len(groups) == 8) or len(groups) >= 5 and re.search("[a-f]", t, re.I):
+        return "<ipv6>"
+    return t        # a time, for example 17:08:30:05
+
+
+def collapse(text, limit):
+    """Show a line that comes again and again twice, then only count it."""
+    seen, kept = {}, []
+    for line in text.splitlines():
+        key = re.sub(r"0x[0-9a-fA-F]+|\d+", "N", line)
+        if not key.strip():
+            continue
+        if key not in seen:
+            seen[key] = [0, len(kept)]
+        seen[key][0] += 1
+        if seen[key][0] <= 2:
+            seen[key][1] = len(kept)
+            kept.append(line)
+    for count, where in seen.values():
+        if count > 2:
+            kept[where] += "\n    (and %d more like this)" % (count - 2)
+    if len(kept) > limit:
+        kept = ["(%d older lines left out)" % (len(kept) - limit)] + kept[-limit:]
+    return "\n".join(kept)
+
+
+def run(cmd, timeout=40):
+    try:
+        r = subprocess.run(["sh", "-c", cmd], capture_output=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL)
+        return (r.stdout + r.stderr).decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return "(no answer in %d s)\n" % timeout
+
+
+def private_names():
+    """Wi-Fi and Bluetooth names of this phone; they often hold people's names."""
+    names = set()
+    for line in run("nmcli -t -f NAME,TYPE connection show", 10).splitlines():
+        name, _, kind = line.rpartition(":")
+        if "wireless" in kind or "bluetooth" in kind:
+            names.add(name.replace("\\:", ":"))
+    for line in run("bluetoothctl devices", 10).splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) == 3 and parts[0] == "Device":
+            names.add(parts[2])
+    return sorted((n for n in names if len(n) >= 3 and n.lower() not in COMMON), key=len, reverse=True)
+
+
+def clean(text, names=()):
+    for name in names:
+        text = text.replace(name, "<name>")
+    for pattern, new in PATTERNS:
+        text = re.sub(pattern, new, text)
+    return IPV6.sub(hide_ipv6, text)
+
+
+def main():
+    topics = sorted({s[0] for s in SECTIONS})
+    want = sys.argv[1] if len(sys.argv) > 1 else "all"
+    if want != "all" and want not in topics:
+        print(__doc__)
+        return 2
+    print("What went wrong? (one line, Enter to leave it empty)")
+    try:
+        what = input("> ").strip()
+    except EOFError:
+        what = ""
+    if subprocess.run(["sudo", "-v"]).returncode:
+        print("The password is needed to read the system log.")
+        return 1
+    names = private_names()
+    out = ["felix-report (%s), %s" % (want, datetime.datetime.now().strftime("%Y-%m-%d %H:%M")),
+           "Problem: " + (what or "-"), ""]
+    for topic, title, cmd in SECTIONS:
+        if want in ("all", topic):
+            print("  %s: %s" % (topic, title), flush=True)
+            text = run(cmd).rstrip()
+            if title in NOISY:
+                text = collapse(text, TAIL)
+            out += ["===== %s: %s" % (topic, title), text, ""]
+    folder = os.path.expanduser("~/Documents")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "felix-report-%s-%s.txt" % (want, datetime.datetime.now().strftime("%Y%m%d-%H%M")))
+    with open(path, "w") as f:
+        f.write(clean("\n".join(out), names) + "\n")
+    print("\nSaved: %s (%d KB)" % (path, os.path.getsize(path) // 1024 + 1))
+    print("Nothing was sent. Read it before you share it: private data may be left in it.")
+    print("Share it at https://github.com/sandrrei/ubuntu-touch-pixel-fold/issues")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

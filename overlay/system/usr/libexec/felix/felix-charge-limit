@@ -1,0 +1,79 @@
+#!/bin/sh
+# felix: stop charging at a chosen level, to make the battery last more years.
+# The Pixel charger driver does it by itself once the two levels are written;
+# they are lost at every boot, so felix-charge-limit.service writes them again.
+#
+#   felix-charge-limit              show the state of the battery
+#   felix-charge-limit 80           stop at 80 %, start again below 75 %
+#   felix-charge-limit off          charge to 100 % again
+#   felix-charge-limit apply        write the saved choice (used at boot)
+#
+# The choice is kept in ~phablet/.config/felix/charge-limit. Off by default.
+set -u
+
+ROOT=${FELIX_ROOT:-}
+CONF=$ROOT/home/phablet/.config/felix/charge-limit
+PS=$ROOT/sys/class/power_supply/battery
+GAP=5
+
+find_charger() {
+    for d in "$ROOT"/sys/devices/platform/google,charger "$ROOT"/sys/devices/platform/*charger*; do
+        [ -e "$d/charge_stop_level" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+
+get() { cat "$1" 2>/dev/null || echo "?"; }
+
+write_levels() {    # start stop
+    c=$(find_charger) || { echo "felix-charge-limit: charger not found"; return 1; }
+    # the driver refuses start >= stop: open the range first
+    echo 0 > "$c/charge_start_level" 2>/dev/null
+    echo "$2" > "$c/charge_stop_level" 2>/dev/null
+    echo "$1" > "$c/charge_start_level" 2>/dev/null
+    if [ "$(get "$c/charge_stop_level")" != "$2" ] || [ "$(get "$c/charge_start_level")" != "$1" ]; then
+        echo "felix-charge-limit: the driver did not take $1-$2 (run it with sudo?)"
+        return 1
+    fi
+    echo "felix-charge-limit: charging stops at $2 %, starts below $1 %"
+}
+
+valid() { case $1 in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 50 ] && [ "$1" -le 99 ]; }
+
+set_limit() {
+    if [ "$1" = off ]; then write_levels 0 100; else write_levels $(($1 - GAP)) "$1"; fi
+}
+
+save() {
+    mkdir -p "$(dirname "$CONF")"
+    echo "$1" > "$CONF"
+    chown phablet:phablet "$(dirname "$CONF")" "$CONF" 2>/dev/null
+    return 0
+}
+
+status() {
+    c=$(find_charger) && echo "limit:     $(get "$c/charge_stop_level") % (starts below $(get "$c/charge_start_level") %)" \
+        || echo "limit:     charger not found"
+    echo "saved:     $(cat "$CONF" 2>/dev/null || echo off)"
+    echo "battery:   $(get "$PS/capacity") %, $(get "$PS/status")"
+    echo "cycles:    $(get "$PS/cycle_count")"
+    full=$(get "$PS/charge_full"); design=$(get "$PS/charge_full_design")
+    case $full$design in
+        *[!0-9]*) ;;
+        *) [ "$design" -gt 0 ] && echo "capacity:  $((full / 1000)) of $((design / 1000)) mAh = $((full * 100 / design)) % of new" ;;
+    esac
+}
+
+case ${1:-status} in
+    status) status ;;
+    off) set_limit off && save off ;;
+    apply)
+        want=$(head -c 8 "$CONF" 2>/dev/null | tr -d ' \n')
+        valid "$want" || { echo "felix-charge-limit: no limit set"; exit 0; }
+        i=0
+        while ! find_charger >/dev/null && [ $i -lt 30 ]; do sleep 2; i=$((i + 1)); done
+        set_limit "$want" ;;
+    *)
+        valid "$1" || { echo "usage: felix-charge-limit [status | 50-99 | off]"; exit 2; }
+        set_limit "$1" && save "$1" ;;
+esac
