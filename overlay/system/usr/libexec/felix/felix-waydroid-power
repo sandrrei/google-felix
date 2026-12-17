@@ -149,13 +149,15 @@ def screen(on):
     if not android_ready():
         return
     if on:
-        location_on()
         if not asleep and android_auto_active():
+            location_on()
             log("screen on: Android Auto running, Android already awake")
             return
+        # first the network and the apps, then the rest: each command takes time
         shell("dumpsys deviceidle unforce >/dev/null; input keyevent KEYCODE_WAKEUP")
         asleep = False
         log("screen on: Android awake")
+        location_on()
     else:
         if android_auto_active():
             log("screen off: Android Auto running, Android left awake")
