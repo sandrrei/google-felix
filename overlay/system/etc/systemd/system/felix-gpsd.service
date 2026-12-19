@@ -1,0 +1,13 @@
+[Unit]
+Description=Felix: car radio GPS for the location service (gpsd protocol on localhost:2947)
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/felix/felix-gpsd
+User=nobody
+RuntimeDirectory=felix-gpsd
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

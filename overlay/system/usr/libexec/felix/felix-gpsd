@@ -1,0 +1,403 @@
+#!/usr/bin/python3
+"""felix-gpsd: give Ubuntu Touch the car radio's GPS through lomiri-location-service.
+
+The radio (AC8227L, felix-radio-gps helper) serves its NMEA sentences on TCP
+192.168.43.1:5290, reachable while the Fold is on the radio's Wi-Fi (linauto session).
+lomiri-location-service has a built-in gpsd::Provider (libgps, localhost:2947). This
+small server speaks enough of the gpsd JSON protocol for it: VERSION, ?WATCH, DEVICES,
+TPV, SKY. Only valid fixes are reported (RMC "A", GGA quality > 0, accuracy <= 50 m),
+so a radio that has just woken up without a fix is ignored and the Fold's own GPS wins.
+
+Status for felix-gps-source: /run/felix-gpsd/status (JSON).
+Environment: FELIX_RADIO_GPS=host:port (default 192.168.43.1:5290),
+             FELIX_RADIO_NET=prefix of the Fold's address on the radio Wi-Fi (default 192.168.43.)
+"""
+import json
+import os
+import socket
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+
+RADIO = os.environ.get("FELIX_RADIO_GPS", "192.168.43.1:5290")
+RADIO_HOST, RADIO_PORT = RADIO.rsplit(":", 1)
+RADIO_PORT = int(RADIO_PORT)
+RADIO_NET = os.environ.get("FELIX_RADIO_NET", "192.168.43.")
+LISTEN = ("127.0.0.1", int(os.environ.get("FELIX_GPSD_PORT", "2947")))
+STATUS = os.environ.get("FELIX_GPSD_STATUS", "/run/felix-gpsd/status")
+DEVICE = f"tcp://{RADIO}"
+MAX_ACC = 50.0          # metres: worse fixes are not passed on
+NOFIX_EVERY = 10.0      # seconds between "no fix" reports
+
+clients = []            # Client objects that asked ?WATCH
+clients_lock = threading.Lock()
+QUEUE = 20              # lines kept per client; older ones are dropped, never half lines
+state = {"radio": "starting", "fix": False, "used": 0, "seen": 0, "acc": None,
+         "last_fix": None, "since": time.time()}
+
+
+def log(*a):
+    print("felix-gpsd:", *a, flush=True)
+
+
+def iso(t=None):
+    t = time.time() if t is None else t
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def write_status():
+    s = dict(state)
+    s["updated"] = iso()
+    try:
+        tmp = STATUS + ".new"
+        with open(tmp, "w") as f:
+            json.dump(s, f)
+        os.replace(tmp, STATUS)
+    except OSError:
+        pass
+
+
+class Client:
+    """One connection. A writer thread sends whole lines from a short queue, so a
+    client that stops reading (the location service when no app wants a position)
+    never blocks the radio reader: its oldest lines are dropped instead."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.q = deque(maxlen=QUEUE)
+        self.cv = threading.Condition()
+        self.alive = True
+        threading.Thread(target=self.writer, daemon=True).start()
+
+    def put(self, line):
+        with self.cv:
+            self.q.append(line)
+            self.cv.notify()
+
+    def writer(self):
+        while self.alive:
+            with self.cv:
+                while self.alive and not self.q:
+                    self.cv.wait(5)
+                if not self.alive:
+                    break
+                line = self.q.popleft()
+            try:
+                self.sock.sendall(line)
+            except OSError:
+                self.close()
+
+    def close(self):
+        self.alive = False
+        with self.cv:
+            self.cv.notify()
+        with clients_lock:
+            if self in clients:
+                clients.remove(self)
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def send_all(obj):
+    line = (json.dumps(obj, separators=(",", ":")) + "\r\n").encode()
+    with clients_lock:
+        targets = list(clients)
+    for c in targets:
+        c.put(line)
+
+
+# ---------------------------------------------------------------- NMEA
+
+def checksum_ok(line):
+    if not line.startswith("$") or "*" not in line:
+        return False
+    body, _, cs = line[1:].partition("*")
+    x = 0
+    for ch in body:
+        x ^= ord(ch)
+    try:
+        return x == int(cs[:2], 16)
+    except ValueError:
+        return False
+
+
+def num(s):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def coord(v, hemi, deg_digits):
+    if not v:
+        return None
+    try:
+        d = int(v[:deg_digits])
+        m = float(v[deg_digits:])
+    except ValueError:
+        return None
+    c = d + m / 60.0
+    return -c if hemi in ("S", "W") else c
+
+
+class Epoch:
+    """Collects one second of sentences; RMC closes it."""
+
+    def __init__(self):
+        self.gga = None
+        self.gsa = None
+        self.acc = None
+        self.sky = {}
+        self.sky_new = {}
+        self.last_nofix = 0.0
+
+    def feed(self, line):
+        if not checksum_ok(line):
+            return
+        f = line[1:line.index("*")].split(",")
+        kind = f[0][2:] if f[0].startswith("G") else f[0]
+        if kind == "GGA":
+            self.gga = f
+        elif kind == "GSA":
+            self.gsa = f
+        elif f[0].endswith("ACCURACY"):
+            self.acc = num(f[1]) if len(f) > 1 else None
+        elif kind == "GSV":
+            self.gsv(f)
+        elif kind == "RMC":
+            self.rmc(f)
+
+    def gsv(self, f):
+        try:
+            total, no = int(f[1]), int(f[2])
+        except (ValueError, IndexError):
+            return
+        if no == 1:
+            self.sky_new = {}
+        for i in range(4, len(f) - 3, 4):
+            prn = f[i]
+            if not prn:
+                continue
+            self.sky_new[prn] = (num(f[i + 1]), num(f[i + 2]), num(f[i + 3]))
+        if no == total:
+            self.sky = self.sky_new
+            used = set(self.gsa[3:15]) if self.gsa else set()
+            sats = []
+            for prn, (el, az, ss) in sorted(self.sky.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
+                s = {"PRN": int(prn) if prn.isdigit() else 0, "used": prn in used}
+                if el is not None:
+                    s["el"] = el
+                if az is not None:
+                    s["az"] = az
+                s["ss"] = ss if ss is not None else 0.0
+                sats.append(s)
+            sky = {"class": "SKY", "device": DEVICE, "time": iso(), "satellites": sats,
+                   "nSat": len(sats), "uSat": sum(1 for s in sats if s["used"])}
+            if self.gsa:
+                for k, i in (("pdop", 15), ("hdop", 16), ("vdop", 17)):
+                    v = num(self.gsa[i]) if len(self.gsa) > i else None
+                    if v is not None and v < 99:
+                        sky[k] = v
+            state["seen"] = len(sats)
+            send_all(sky)
+
+    def rmc(self, f):
+        g = self.gga
+        valid = (len(f) > 9 and f[2] == "A" and g is not None and len(g) > 9
+                 and (num(g[6]) or 0) > 0
+                 and (self.acc is None or self.acc <= MAX_ACC)
+                 and g[1][:6] == f[1][:6])          # GGA of the same second
+        when = None
+        if len(f) > 9 and len(f[9]) == 6 and len(f[1]) >= 6:
+            try:
+                d = f[9]
+                yy = 2000 + int(d[4:6])
+                when = datetime(yy, int(d[2:4]), int(d[0:2]), int(f[1][0:2]), int(f[1][2:4]),
+                                int(f[1][4:6]), int(round((num(f[1][6:]) or 0) * 1e6)) % 1000000,
+                                tzinfo=timezone.utc)
+                if yy < 2020:
+                    valid = False
+            except ValueError:
+                valid = False
+        else:
+            valid = False
+
+        if not valid:
+            state.update(fix=False, used=0, acc=None)
+            now = time.time()
+            if now - self.last_nofix >= NOFIX_EVERY:
+                self.last_nofix = now
+                send_all({"class": "TPV", "device": DEVICE, "mode": 1, "time": iso()})
+            write_status()
+            return
+
+        lat = coord(f[3], f[4], 2)
+        lon = coord(f[5], f[6], 3)
+        if lat is None or lon is None:
+            return
+        hdop = num(g[8])
+        acc = self.acc if self.acc is not None else (hdop * 5.0 if hdop else 10.0)
+        mode = 3
+        if self.gsa and len(self.gsa) > 2 and self.gsa[2] in ("2", "3"):
+            mode = int(self.gsa[2])
+        tpv = {"class": "TPV", "device": DEVICE, "mode": mode,
+               "time": when.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+               "ept": 0.005, "lat": round(lat, 9), "lon": round(lon, 9),
+               "epx": round(acc / 1.414, 2), "epy": round(acc / 1.414, 2), "eph": round(acc, 2)}
+        alt = num(g[9])
+        sep = num(g[11]) if len(g) > 11 else None
+        if alt is not None and mode == 3:
+            tpv["altMSL"] = alt
+            tpv["alt"] = alt
+            if sep is not None:
+                tpv["altHAE"] = round(alt + sep, 3)
+            tpv["epv"] = round(acc * 1.5, 2)
+        spd = num(f[7])
+        if spd is not None:
+            tpv["speed"] = round(spd * 0.514444, 3)
+            tpv["eps"] = round(acc / 10.0 + 0.5, 2)
+        trk = num(f[8])
+        if trk is not None:
+            tpv["track"] = trk
+        used = len([p for p in (self.gsa[3:15] if self.gsa else []) if p])
+        state.update(fix=True, used=used or int(num(g[7]) or 0), acc=round(acc, 1), last_fix=iso())
+        send_all(tpv)
+        write_status()
+
+
+# ---------------------------------------------------------------- radio side
+
+def on_radio_wifi():
+    """True when the route to the radio leaves from an address on the radio's Wi-Fi
+    (a UDP connect only asks the kernel for the route, nothing is sent)."""
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.connect((RADIO_HOST, RADIO_PORT))
+        src = u.getsockname()[0]
+        u.close()
+    except OSError:
+        return False
+    return src.startswith(RADIO_NET)
+
+
+def radio_loop():
+    epoch = Epoch()
+    while True:
+        if not on_radio_wifi():
+            if state["radio"] != "no radio Wi-Fi":
+                state.update(radio="no radio Wi-Fi", fix=False, used=0, seen=0, acc=None, since=time.time())
+                write_status()
+            time.sleep(5)
+            continue
+        try:
+            s = socket.create_connection((RADIO_HOST, RADIO_PORT), timeout=5)
+        except OSError as e:
+            if state["radio"] != "unreachable":
+                log("radio not answering:", e)
+                state.update(radio="unreachable", fix=False, used=0, seen=0, acc=None, since=time.time())
+                write_status()
+            time.sleep(5)
+            continue
+        log("connected to the radio", RADIO)
+        state.update(radio="connected", since=time.time())
+        write_status()
+        s.settimeout(10)
+        buf = b""
+        try:
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    epoch.feed(line.decode("ascii", "replace").strip())
+        except OSError as e:
+            log("radio connection lost:", e)
+        finally:
+            s.close()
+        state.update(radio="unreachable", fix=False, used=0, seen=0, acc=None, since=time.time())
+        write_status()
+        send_all({"class": "TPV", "device": DEVICE, "mode": 1, "time": iso()})
+        time.sleep(2)
+
+
+# ---------------------------------------------------------------- gpsd side
+
+VERSION = {"class": "VERSION", "release": "3.25", "rev": "felix-gpsd", "proto_major": 3, "proto_minor": 15}
+
+
+def devices():
+    return {"class": "DEVICES", "devices": [{"class": "DEVICE", "path": DEVICE, "driver": "NMEA0183",
+                                              "activated": iso(state["since"]), "flags": 1, "native": 0,
+                                              "bps": 0, "parity": "N", "stopbits": 1, "cycle": 1.0}]}
+
+
+def client(c):
+    cl = Client(c)
+
+    def send(obj):
+        cl.put((json.dumps(obj, separators=(",", ":")) + "\r\n").encode())
+    try:
+        send(VERSION)
+        buf = b""
+        while True:
+            data = c.recv(1024)
+            if not data:
+                break
+            buf += data
+            while True:
+                cut = [i for i in (buf.find(b";"), buf.find(b"\n")) if i >= 0]
+                if not cut:
+                    break
+                i = min(cut)
+                cmd, buf = buf[:i].decode("ascii", "replace").strip(), buf[i + 1:]
+                if not cmd:
+                    continue
+                if cmd.startswith("?WATCH"):
+                    arg = {}
+                    if "=" in cmd:
+                        try:
+                            arg = json.loads(cmd.split("=", 1)[1])
+                        except ValueError:
+                            arg = {}
+                    enable = arg.get("enable", True)
+                    send(devices())
+                    send({"class": "WATCH", "enable": enable, "json": True, "nmea": False, "raw": 0,
+                          "scaled": False, "timing": False, "split24": False, "pps": False})
+                    with clients_lock:
+                        if enable and cl not in clients:
+                            clients.append(cl)
+                        if not enable and cl in clients:
+                            clients.remove(cl)
+                elif cmd.startswith("?VERSION"):
+                    send(VERSION)
+                elif cmd.startswith("?DEVICES"):
+                    send(devices())
+                elif cmd.startswith("?POLL"):
+                    send({"class": "POLL", "time": iso(), "active": 1, "tpv": [], "sky": []})
+    except OSError:
+        pass
+    finally:
+        cl.close()
+
+
+def main():
+    os.makedirs(os.path.dirname(STATUS), exist_ok=True)
+    write_status()
+    threading.Thread(target=radio_loop, daemon=True).start()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(LISTEN)
+    srv.listen(8)
+    log("listening on %s:%d, radio %s" % (LISTEN[0], LISTEN[1], RADIO))
+    while True:
+        c, _ = srv.accept()
+        threading.Thread(target=client, args=(c,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

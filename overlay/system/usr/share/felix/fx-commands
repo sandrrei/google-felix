@@ -17,6 +17,10 @@ Waydroid: pass SMS codes on to Android (off) | mkdir -p ~/.config/felix; echo of
 Car: Ubuntu Touch applications (our app) | /usr/libexec/felix/felix-aa-mode ut
 Car: Android Auto from Waydroid          | /usr/libexec/felix/felix-aa-mode waydroid
 Car: which one is on                     | /usr/libexec/felix/felix-aa-mode status
+GPS: source and car radio status          | /usr/libexec/felix/felix-gps-source status
+GPS: car radio only (in the car)          | /usr/libexec/felix/felix-gps-source radio
+GPS: phone only                           | /usr/libexec/felix/felix-gps-source phone
+GPS: automatic (radio when it answers)    | /usr/libexec/felix/felix-gps-source auto
 Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
 Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
 Android Auto: bridge on                   | sudo systemctl start felix-aa-wireless; sleep 1; systemctl is-active felix-aa-wireless

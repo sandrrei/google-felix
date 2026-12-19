@@ -1,0 +1,194 @@
+#!/usr/bin/python3
+"""felix-gnss-lto: keep the Broadcom GNSS orbit data (lto2.dat) fresh on the Pixel Fold.
+
+On Android the framework downloads this file (PSDS); on Ubuntu Touch nobody does, so
+every fix is a cold start. Measured 2026-12-18: with the file, fix in ~25 s and stable.
+
+  boot    wait for the network, download if needed, then restart the GNSS chain once
+          (this also gives the chip its reference time, which fails at boot without network)
+  update  download if the file is older than MAX_AGE; restart the chain only while no
+          application uses location, else leave it pending for the next run
+  status  print the age and size of the file
+  force   download now and restart the chain (for tests)
+"""
+import grp
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+LTO = "/data/vendor/gps/lto2.dat"
+# lhd reads lto2.dat into gldata.sto and then deletes it, so the time of the last
+# download is kept in a file of our own.
+STAMP = "/home/phablet/.local/share/felix-gnss/lto.stamp"  # /var/lib is read-only on UT
+PENDING = "/run/felix/gnss-lto-pending"
+URLS = [
+    "https://broadcom.psds.grapheneos.org/lto2.dat",
+    "https://agnss.goog/lto2.dat",
+    "https://gllto.glpals.com/7day/v5/latest/lto2.dat",
+]
+MAX_AGE = 20 * 3600
+MIN_SIZE, MAX_SIZE = 50_000, 2_000_000
+GPS_UID = 1021
+UA = "Dalvik/2.1.0 (Linux; U; Android 14; Pixel Fold)"
+CLI = "lomiri-location-serviced-cli"
+
+
+def log(*a):
+    print("felix-gnss-lto:", *a, flush=True)
+
+
+def run(*cmd):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+
+
+def age():
+    """Seconds since the last good download, or None if never."""
+    try:
+        return time.time() - os.stat(STAMP).st_mtime
+    except FileNotFoundError:
+        return None
+
+
+def download():
+    for url in URLS:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = r.read(MAX_SIZE + 1)
+            if MIN_SIZE <= len(data) <= MAX_SIZE:
+                log("downloaded", url, len(data), "bytes")
+                return data
+            log("wrong size from", url, len(data))
+        except Exception as e:
+            log("failed", url, e)
+    return None
+
+
+def install(data):
+    tmp = LTO + ".new"
+    try:
+        gid = grp.getgrnam("system").gr_gid
+    except KeyError:
+        gid = 1000
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chown(tmp, GPS_UID, gid)
+    os.chmod(tmp, 0o660)
+    os.replace(tmp, LTO)
+    os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+    with open(STAMP, "w") as f:
+        f.write(f"{len(data)}\n")
+    log("installed", LTO)
+
+
+def clients():
+    """Number of applications using location, None if unknown."""
+    try:
+        out = run(CLI, "--bus", "system", "--property", "client_applications", "--get").stdout
+    except Exception:
+        return None
+    lines = out.splitlines()
+    try:
+        start = next(i for i, l in enumerate(lines) if l.startswith("Client applications"))
+    except StopIteration:
+        return None
+    n = 0
+    for l in lines[start + 1:]:
+        if l.startswith(("\t", " ")) and l.strip():
+            n += 1
+        else:
+            break
+    return n
+
+
+def restart_chain():
+    log("restarting lhd, gnss_service, lomiri-location-service")
+    run("setprop", "ctl.restart", "lhd")
+    time.sleep(3)
+    run("setprop", "ctl.restart", "gnss_service")
+    time.sleep(3)
+    run("systemctl", "restart", "lomiri-location-service")
+    time.sleep(3)
+    run("systemctl", "try-restart", "felix-waydroid-gps")
+    try:
+        os.remove(PENDING)
+    except FileNotFoundError:
+        pass
+
+
+def set_pending():
+    os.makedirs(os.path.dirname(PENDING), exist_ok=True)
+    open(PENDING, "w").close()
+
+
+def wait_network():
+    host = URLS[0].split("/")[2]
+    while True:
+        try:
+            socket.getaddrinfo(host, 443)
+            return
+        except OSError:
+            time.sleep(20)
+
+
+def wait_location_service():
+    for _ in range(90):
+        if run("systemctl", "is-active", "--quiet", "lomiri-location-service").returncode == 0:
+            return
+        time.sleep(2)
+
+
+def refresh_if_old():
+    a = age()
+    if a is not None and a < MAX_AGE:
+        log(f"last download {a / 3600:.1f} h ago, kept")
+        return False
+    data = download()
+    if not data:
+        log("no download, kept the old file")
+        return False
+    install(data)
+    return True
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if mode == "status":
+        a = age()
+        print("last download:", "never" if a is None else f"{a / 3600:.1f} h ago")
+        print("lto2.dat:", f"waiting for lhd ({os.path.getsize(LTO)} bytes)" if os.path.exists(LTO)
+              else "not there (read by lhd into gldata.sto, normal)")
+        print("restart pending:", os.path.exists(PENDING))
+        print("location clients:", clients())
+    elif mode == "boot":
+        wait_network()
+        wait_location_service()
+        refresh_if_old()
+        # Always once per boot: the reference time only reaches the chip with network.
+        restart_chain()
+    elif mode == "update":
+        changed = refresh_if_old()
+        if changed or os.path.exists(PENDING):
+            if clients() == 0:
+                restart_chain()
+            else:
+                log("location in use, restart left for later")
+                set_pending()
+    elif mode == "force":
+        data = download()
+        if data:
+            install(data)
+        restart_chain()
+    else:
+        print(__doc__)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

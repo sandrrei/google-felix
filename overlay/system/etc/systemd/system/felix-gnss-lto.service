@@ -1,0 +1,9 @@
+[Unit]
+Description=Felix: GNSS orbit data and reference time once the network is up
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/felix/felix-gnss-lto boot
+
+[Install]
+WantedBy=multi-user.target

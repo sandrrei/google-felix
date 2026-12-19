@@ -1,0 +1,6 @@
+[Unit]
+Description=Felix: refresh GNSS orbit data (lto2.dat)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-gnss-lto update

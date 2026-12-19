@@ -1,0 +1,9 @@
+[Unit]
+Description=Felix: check GNSS orbit data every 3 hours
+
+[Timer]
+OnBootSec=30min
+OnUnitActiveSec=3h
+
+[Install]
+WantedBy=timers.target

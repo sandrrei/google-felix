@@ -1,0 +1,45 @@
+#!/bin/sh
+# felix-gps-source: which GPS Ubuntu Touch uses.
+#   auto   the Fold's GPS and the car radio's (felix-gpsd); the location service takes the
+#          better fix, the radio only when it has a valid one (default)
+#   radio  the car radio only (no position outside the car)
+#   phone  the Fold's GPS only (for any other car or radio)
+#   status show the choice and what the radio is giving
+# The choice is kept in ~phablet/.config/felix/gps-source and read by
+# lomiri-location-serviced-wrapper; changing it restarts the location service.
+CONF=/home/phablet/.config/felix/gps-source
+STATUS=/run/felix-gpsd/status
+
+current() { m=$(cat "$CONF" 2>/dev/null); echo "${m:-auto}"; }
+
+case "$1" in
+    auto|radio|phone)
+        if [ "$(id -u)" != 0 ]; then exec sudo "$0" "$@"; fi
+        mkdir -p "$(dirname "$CONF")"
+        echo "$1" > "$CONF"
+        chown phablet:phablet "$(dirname "$CONF")" "$CONF" 2>/dev/null
+        systemctl restart lomiri-location-service
+        sleep 3
+        systemctl try-restart felix-waydroid-gps 2>/dev/null
+        echo "GPS: $1"
+        ;;
+    ""|status)
+        echo "GPS source: $(current)"
+        echo "location service: $(ps -o args= -C lomiri-location-serviced 2>/dev/null | grep -oE '[a-z]+::Provider' | grep -v remote | tr '\n' ' ')"
+        if [ -r "$STATUS" ]; then
+            python3 - "$STATUS" <<'EOF'
+import json, sys
+s = json.load(open(sys.argv[1]))
+fix = "yes" if s.get("fix") else "no"
+acc = f", ~{s['acc']} m" if s.get("acc") is not None else ""
+print(f"radio: {s.get('radio')}, fix {fix}, satellites {s.get('used', 0)} used / {s.get('seen', 0)} seen{acc}")
+EOF
+        else
+            echo "radio: felix-gpsd not running"
+        fi
+        ;;
+    *)
+        echo "usage: felix-gps-source [status|auto|radio|phone]"
+        exit 2
+        ;;
+esac
