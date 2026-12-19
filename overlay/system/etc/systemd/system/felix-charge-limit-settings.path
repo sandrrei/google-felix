@@ -1,0 +1,9 @@
+[Unit]
+Description=Felix: charge limit switch of System Settings > Battery
+
+[Path]
+PathModified=/home/phablet/.config/felix/charge-limit-settings.conf
+Unit=felix-charge-limit-settings.service
+
+[Install]
+WantedBy=multi-user.target

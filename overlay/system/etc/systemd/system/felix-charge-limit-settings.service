@@ -1,0 +1,6 @@
+[Unit]
+Description=Felix: apply the charge limit switch of System Settings
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-charge-limit from-settings

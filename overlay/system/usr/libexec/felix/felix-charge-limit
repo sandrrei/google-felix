@@ -7,12 +7,15 @@
 #   felix-charge-limit 80           stop at 80 %, start again below 75 %
 #   felix-charge-limit off          charge to 100 % again
 #   felix-charge-limit apply        write the saved choice (used at boot)
+#   felix-charge-limit from-settings  apply the switch of System Settings > Battery
+#                                   (felix-charge-limit-settings.path runs it)
 #
 # The choice is kept in ~phablet/.config/felix/charge-limit. Off by default.
 set -u
 
 ROOT=${FELIX_ROOT:-}
 CONF=$ROOT/home/phablet/.config/felix/charge-limit
+SETTINGS=$ROOT/home/phablet/.config/felix/charge-limit-settings.conf    # written by System Settings
 PS=$ROOT/sys/class/power_supply/battery
 GAP=5
 
@@ -44,10 +47,19 @@ set_limit() {
     if [ "$1" = off ]; then write_levels 0 100; else write_levels $(($1 - GAP)) "$1"; fi
 }
 
+mirror() {    # the switch in System Settings shows the saved choice; rewritten only when it differs
+    if [ "$1" = off ]; then v=false; else v=true; fi
+    [ "$(sed -n 's/^on=//p' "$SETTINGS" 2>/dev/null | head -1)" = "$v" ] && return 0
+    printf '[General]\non=%s\n' "$v" > "$SETTINGS.tmp" && mv "$SETTINGS.tmp" "$SETTINGS"
+    chown phablet:phablet "$SETTINGS" 2>/dev/null
+    return 0
+}
+
 save() {
     mkdir -p "$(dirname "$CONF")"
     echo "$1" > "$CONF"
     chown phablet:phablet "$(dirname "$CONF")" "$CONF" 2>/dev/null
+    mirror "$1"
     return 0
 }
 
@@ -67,8 +79,15 @@ status() {
 case ${1:-status} in
     status) status ;;
     off) set_limit off && save off ;;
+    from-settings)
+        s=$(sed -n 's/^on=//p' "$SETTINGS" 2>/dev/null | head -1)
+        cur=$(head -c 8 "$CONF" 2>/dev/null | tr -d ' \n'); valid "$cur" || cur=off
+        if [ "$s" = true ] && [ "$cur" = off ]; then set_limit 80 && save 80
+        elif [ "$s" != true ] && [ "$cur" != off ]; then set_limit off && save off
+        fi ;;
     apply)
         want=$(head -c 8 "$CONF" 2>/dev/null | tr -d ' \n')
+        mirror "${want:-off}"
         valid "$want" || { echo "felix-charge-limit: no limit set"; exit 0; }
         i=0
         while ! find_charger >/dev/null && [ $i -lt 30 ]; do sleep 2; i=$((i + 1)); done
