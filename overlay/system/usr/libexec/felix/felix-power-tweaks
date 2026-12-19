@@ -12,7 +12,8 @@
 # - fps_hal: the fingerprint HAL fails to open the sensor and restarts in a
 #   loop (TEE calls through trusty); fingerprint is not used yet.
 # - gxp_logging, edgetpu_logging: DSP/TPU diagnostic logging.
-# - nfc_hal_service: NFC is not used by Ubuntu Touch; it polls the antenna.
+# - nfc_hal_service: no longer stopped (2026-12-19): nfcd uses it for NFC. The
+#   repowerd nfcd plugin stops polling while the screen is off.
 # - storaged: with the health HAL stopped it asks servicemanager to start
 #   IHealth every second (a log line and a wakeup each time). Its storage and
 #   battery statistics are not used by Ubuntu Touch.
@@ -40,10 +41,10 @@ if [ "$(A /system/bin/getprop persist.vendor.ril.log_mask)" != 0 ]; then
     echo "felix-power-tweaks: RIL logging disabled (effective from next RIL start)"
 fi
 
-for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging nfc_hal_service storaged; do
+for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging storaged; do
     A /system/bin/setprop ctl.stop "$s"
 done
 sleep 2
-for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging nfc_hal_service storaged; do
+for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging storaged; do
     echo "felix-power-tweaks: $s $(A /system/bin/getprop init.svc.$s)"
 done
