@@ -21,6 +21,12 @@
 # and switched back on with the screen (a flag file in ~/.config/felix keeps the
 # state across a host reboot). Wi-Fi and Bluetooth "scanning always available"
 # are switched off for good: Waydroid has no Wi-Fi or Bluetooth radio of its own.
+# Never frozen: after KEYCODE_SLEEP Android asks Waydroid to suspend and the
+# container is frozen (waydroid.cfg suspend_action = freeze). Frozen in the middle
+# of an alarm, two kernel wakeup sources of Android (epoll of system_server and a
+# HAL netlink) stay active and the phone never sleeps (2.4 %/h, 2026-12-17/18), and
+# no message comes in. A thread thaws the container again; Android stays in deep
+# Doze. FELIX_WAYDROID_ALLOW_FREEZE=1 in the service turns this off.
 #
 # Usage: felix-waydroid-power            (daemon, run by felix-waydroid-power.service)
 #        felix-waydroid-power apply      (apply the list now)
@@ -35,6 +41,27 @@ DEFAULT = "# Waydroid apps kept active with the screen off (one package per line
 
 def log(msg):
     print("felix-waydroid-power: " + msg, flush=True)
+
+
+def container_state():
+    try:
+        return subprocess.run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"],
+                              capture_output=True, text=True, timeout=10).stdout.strip()
+    except Exception:
+        return ""
+
+
+def keep_thawed():
+    """Thaws Waydroid whenever it gets frozen (see the top of this file)."""
+    import time
+    while True:
+        time.sleep(20)
+        if container_state() == "FROZEN":
+            try:
+                subprocess.run(["waydroid", "container", "unfreeze"], capture_output=True, timeout=30)
+                log("Waydroid was frozen: thawed (it would keep the phone awake)")
+            except Exception as e:
+                log("unfreeze failed: %s" % e)
 
 
 def container_running():
@@ -180,6 +207,8 @@ def worker(q):
 def daemon():
     q = queue.Queue()
     threading.Thread(target=worker, args=(q,), daemon=True).start()
+    if os.environ.get("FELIX_WAYDROID_ALLOW_FREEZE") != "1":
+        threading.Thread(target=keep_thawed, daemon=True).start()
     mon = subprocess.Popen(["dbus-monitor", "--system",
                             "type='signal',member='DisplayPowerStateChange'"],
                            stdout=subprocess.PIPE, text=True)
