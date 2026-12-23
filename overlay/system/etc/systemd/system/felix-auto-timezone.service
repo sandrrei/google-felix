@@ -1,0 +1,11 @@
+[Unit]
+Description=Felix: the time zone follows the country of the mobile network
+After=ofono.service dbus.service
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-auto-timezone
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

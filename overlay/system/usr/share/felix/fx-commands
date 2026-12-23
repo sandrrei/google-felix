@@ -37,6 +37,9 @@ Screen: double tap to wake (state)        | /usr/libexec/felix/felix-double-tap 
 Screen: double tap to wake (on)           | sudo /usr/libexec/felix/felix-double-tap on
 Screen: double tap to wake (off)          | sudo /usr/libexec/felix/felix-double-tap off
 Brightness: both panels now               | grep . /sys/class/backlight/panel*-backlight/brightness
+Time zone: automatic, what it sees        | /usr/libexec/felix/felix-auto-timezone status
+Time zone: automatic (on)                 | /usr/libexec/felix/felix-auto-timezone on
+Time zone: automatic (off)                | /usr/libexec/felix/felix-auto-timezone off
 System: errors of the last 10 min         | journalctl -p err --since "-10min" --no-pager | tail -25
 System: restart Lomiri (safe, closes apps) | sudo systemd-run --unit=felix-lomiri-restart sh -c 'systemctl stop lightdm; setprop ctl.restart vendor.hwcomposer-3; sleep 4; systemctl start lightdm'
 System: free space                        | df -h / /home /userdata 2>/dev/null
