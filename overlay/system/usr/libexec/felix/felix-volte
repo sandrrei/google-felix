@@ -1,0 +1,75 @@
+#!/bin/sh
+# felix: calls over 4G (VoLTE). EXPERIMENTAL, off by default.
+#
+#   felix-volte            show the state
+#   felix-volte on         register to the operator's IMS, also after a reboot
+#   felix-volte off        back to normal calls (2G/3G), also after a reboot
+#   felix-volte log        messages of the extension (no numbers in them)
+#   felix-volte apply      make the switch file from the saved choice (ofono.service runs it)
+#
+# The oFono extension shannonext.so refuses to register while the file FLAG is
+# missing (extPlugin in /etc/ofono/binder.d/felix.conf). ofono runs as another
+# user and /run is empty after a boot, so the choice is kept in the home folder.
+# Tested with one operator only: MEO, Portugal. Emergency numbers never use it.
+set -u
+
+ROOT=${FELIX_ROOT:-}
+CONF=$ROOT/home/phablet/.config/felix/volte
+FLAG=$ROOT/run/felix/volte
+MODEM=${FELIX_MODEM:-/ril_0}
+
+ims() { gdbus call --system --timeout "${T:-10}" --dest org.ofono --object-path "$MODEM" --method "org.ofono.IpMultimediaSystem.$@" 2>&1; }
+registered() { ims GetProperties | grep -q "'Registered': <true>"; }
+need_root() { [ "$(id -u)" = 0 ] || [ -n "$ROOT" ] || { echo "felix-volte: run it with sudo"; exit 1; }; }
+
+save() {
+    mkdir -p "$(dirname "$CONF")"
+    echo "$1" > "$CONF"
+    chown phablet:phablet "$(dirname "$CONF")" "$CONF" 2>/dev/null
+    return 0
+}
+
+apply() {
+    mkdir -p "$(dirname "$FLAG")"
+    if [ "$(cat "$CONF" 2>/dev/null)" = on ]; then
+        : > "$FLAG" && chmod 644 "$FLAG"
+    else
+        rm -f "$FLAG"
+    fi
+}
+
+status() {
+    echo "VoLTE (experimental): $(cat "$CONF" 2>/dev/null || echo off)"
+    p=$(ims GetProperties)
+    case $p in
+        *"'Registered': <true>"*) echo "registered: yes, calls go over 4G" ;;
+        *"'Registered': <false>"*) echo "registered: no, calls take the normal path" ;;
+        *) echo "registered: unknown (flight mode, no SIM, or oFono still starting)" ;;
+    esac
+}
+
+case ${1:-status} in
+    status) status ;;
+    on)
+        need_root
+        echo "VoLTE is experimental and was tested with one operator only (MEO, Portugal)."
+        echo "If calls fail, switch it off again. Emergency numbers take the normal path."
+        save on; apply
+        ims SetProperty Registration "<'auto'>" > /dev/null
+        T=60 ims Register > /dev/null
+        n=0
+        while [ $n -lt "${FELIX_WAIT:-30}" ]; do registered && break; sleep 1; n=$((n + 1)); done
+        status
+        registered || echo "It keeps trying while it is on. Messages: felix-volte log"
+        ;;
+    off)
+        need_root
+        save off; apply
+        ims SetProperty Registration "<'disabled'>" > /dev/null
+        sleep "${FELIX_WAIT:-2}"
+        status
+        ;;
+    log) sudo journalctl -b -u ofono -o short --no-pager | grep -v ofonod-wrapper | grep -E "shannon|extension plugin|ended with" | tail -40 ;;
+    apply) need_root; apply ;;
+    *) sed -n '2,9p' "$0"; exit 1 ;;
+esac

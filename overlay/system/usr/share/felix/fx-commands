@@ -27,6 +27,9 @@ Android Auto: bridge on                   | sudo systemctl start felix-aa-wirele
 Android Auto: bridge off (until reboot)   | sudo systemctl stop felix-aa-wireless; systemctl is-active felix-aa-wireless
 Mobile data: restart the network indicator (missing icon) | systemctl --user restart lomiri-indicator-network.service
 Mobile data: watchdog log                 | journalctl -u felix-data-watchdog -n 10 --no-pager
+Calls: VoLTE, experimental (state)        | /usr/libexec/felix/felix-volte status
+Calls: VoLTE, experimental (on)           | sudo /usr/libexec/felix/felix-volte on
+Calls: VoLTE, experimental (off)          | sudo /usr/libexec/felix/felix-volte off
 USB: no adb/USB network after a reboot -> USB 2 | echo high-speed | sudo tee /sys/devices/platform/11210000.usb/force_speed; sleep 4; cat /sys/class/udc/11210000.dwc3/state
 Battery: %, current and state             | echo "$(cat /sys/class/power_supply/battery/capacity)% $(( $(cat /sys/class/power_supply/battery/current_now) / 1000 )) mA $(cat /sys/class/power_supply/battery/status)"
 Battery: failed suspends (count)          | cat /sys/power/suspend_stats/success /sys/power/suspend_stats/fail /sys/power/suspend_stats/last_failed_dev
