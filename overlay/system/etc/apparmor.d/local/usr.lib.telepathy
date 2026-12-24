@@ -1,0 +1,3 @@
+# telepathy-ofono with felix-tp-wifi.so reads the state of Wi-Fi calling
+/{,var/}run/felix/ r,
+/{,var/}run/felix/vowifi-state r,

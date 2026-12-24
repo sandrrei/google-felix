@@ -12,3 +12,8 @@ __pycache__/
 overlay/system/usr/share/felix/waydroid-magisk/
 out-*/
 out-release/
+
+# Wi-Fi calling: tunnel program and Python libraries, brought by tools/felix-vowifi/build.sh --overlay
+overlay/system/usr/libexec/felix/vowifi/vendor/
+overlay/system/usr/libexec/felix/vowifi/swu_emulator.py
+overlay/system/usr/libexec/felix/vowifi/LICENSE.GPL-3.0

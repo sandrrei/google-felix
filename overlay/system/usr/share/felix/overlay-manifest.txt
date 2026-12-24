@@ -17,6 +17,8 @@
 /usr/lib/waydroid/tools/services/user_manager.py waydroid 1.6.3-0ubports1~20260918093920.5~2c00440+ubports24.04.2
 /usr/libexec/lxc-android-config/device-hacks lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
 /usr/libexec/lxc-android-config/mount-android-partitions lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
+/usr/share/dbus-1/services/org.freedesktop.Telepathy.ConnectionManager.ofono.service telepathy-ofono 0.3.1+0~20260701211932.2+ubports24.04.2~1.gbp817a89
+/usr/share/lomiri-system-settings/qml-plugins/cellular/Components/SingleSim.qml lomiri-system-settings-cellular 1.2+0~20260529204510.143+ubports24.04.2~1.gbpa7ccca
 /usr/share/lomiri/Components/VolumeControl.qml lomiri 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
 /usr/share/lomiri/Greeter/Greeter.qml lomiri 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
 /usr/share/lomiri/Shell.qml lomiri 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
