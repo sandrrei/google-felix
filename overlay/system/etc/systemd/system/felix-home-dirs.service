@@ -1,0 +1,14 @@
+[Unit]
+Description=Felix: the user's settings folders belong to the user
+# not Before=...save.path: path units start before basic.target, that would be a loop
+RequiresMountsFor=/home
+After=local-fs.target
+Before=lightdm.service repowerd.service sensorfwd.service felix-double-tap-save.service felix-auto-timezone.service felix-gnss-lto.service felix-gnss-lto-update.service felix-charge-limit.service felix-waydroid-power.service felix-waydroid-sms.service felix-waydroid-gps.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/felix/felix-home-dirs
+
+[Install]
+WantedBy=multi-user.target

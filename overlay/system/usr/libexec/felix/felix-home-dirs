@@ -1,0 +1,24 @@
+#!/bin/sh
+# Felix: the user's settings folders must belong to the user.
+#
+# On a clean install ~/.config and ~/.local do not exist yet. Our services run as root and
+# keep their choices below them; the first one to run "mkdir -p" made ~/.config belong to
+# root, and then Lomiri could save nothing: the setup came back after every restart and the
+# desktop stayed empty (first clean install of the image of 2026-12-27).
+#
+# Runs before the desktop and before those services. It makes the folders, and gives them
+# back to the user if they belong to root (repairs a phone that has the problem already).
+H=${1:-/home/phablet}
+[ -d "$H" ] || exit 0
+own=$(stat -c %u:%g "$H")
+[ "${own%%:*}" != 0 ] || [ -n "${1:-}" ] || exit 0
+for d in .config .config/felix .local .local/share .local/state .cache .local/share/felix-gnss; do
+    if [ -L "$H/$d" ]; then
+        continue
+    elif [ ! -d "$H/$d" ]; then
+        mkdir "$H/$d" && chown "$own" "$H/$d" && echo "made $d"
+    elif [ "$(stat -c %u "$H/$d")" = 0 ] && [ "${own%%:*}" != 0 ]; then
+        chown "$own" "$H/$d" && echo "$d belonged to root, repaired"
+    fi
+done
+exit 0
