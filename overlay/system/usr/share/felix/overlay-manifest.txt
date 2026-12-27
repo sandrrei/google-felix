@@ -16,6 +16,7 @@
 /usr/lib/lxc-android-config/lxc-android-ready lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
 /usr/lib/waydroid/tools/services/notification_manager.py waydroid 1.6.3-0ubports1~20260918093920.5~2c00440+ubports24.04.2
 /usr/lib/waydroid/tools/services/user_manager.py waydroid 1.6.3-0ubports1~20260918093920.5~2c00440+ubports24.04.2
+/usr/libexec/lomiri-indicator-network/lomiri-indicator-network-service lomiri-indicator-network 1.2.0+0~20261105164449.2+ubports24.04.2~1.gbp72c6a1
 /usr/libexec/lxc-android-config/device-hacks lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
 /usr/libexec/lxc-android-config/mount-android-partitions lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
 /usr/sbin/repowerd repowerd 2025.09+0~20261120180557.2+ubports24.04.2~1.gbpd0d323
