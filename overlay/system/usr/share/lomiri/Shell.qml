@@ -267,6 +267,12 @@ StyledItem {
         panel.indicators.hide();
     }
 
+    // felix: in a Loader, so that an error in it cannot break the shell
+    Loader {
+        source: "Components/FelixFocusApp.qml"
+        onLoaded: { item.greeter = Qt.binding(function() { return greeter; }); item.shell = shell; }
+    }
+
     function startApp(appId) {
         if (!ApplicationManager.findApplication(appId)) {
             ApplicationManager.startApplication(appId);

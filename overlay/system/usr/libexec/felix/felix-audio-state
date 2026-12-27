@@ -4,7 +4,10 @@
 # (so a key pressed by accident in a pocket does not change the volume).
 # Exports a GAction group on the session bus: name org.felix.AudioState,
 # path /org/felix/AudioState, action "playing" with a boolean state.
-import json, subprocess, threading
+#
+# Second action, "focus": a service activates it with an application id and Lomiri
+# (Components/FelixFocusApp.qml) brings that open application to the front.
+import json, subprocess, threading, time
 from gi.repository import Gio, GLib
 
 IGNORED_ROLES = ("feedbacksound", "event", "alert")  # key clicks, notifications
@@ -26,6 +29,11 @@ def something_playing():
 action = Gio.SimpleAction.new_stateful("playing", None, GLib.Variant("b", False))
 group = Gio.SimpleActionGroup()
 group.add_action(action)
+
+focus = Gio.SimpleAction.new_stateful("focus", GLib.VariantType("s"), GLib.Variant("s", ""))
+focus.connect("activate", lambda a, app: a.set_state(
+    GLib.Variant("s", "%d:%s" % (time.time() * 1000, app.get_string()))))
+group.add_action(focus)
 
 
 def update():

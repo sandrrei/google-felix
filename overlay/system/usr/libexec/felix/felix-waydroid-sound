@@ -1,0 +1,28 @@
+#!/bin/sh
+# Felix: give Waydroid's sound enough buffer for Bluetooth speakers. Runs before every
+# Waydroid container start.
+#
+# Waydroid's audio service asks PulseAudio for 21 ms (ro.boot.audio.nominal_latency_ms,
+# not set in the image). A Bluetooth output works with about 52 ms: music in Android apps
+# had noises and changed its speed. With 100 ms it is much better (75 was not enough).
+# The microphone uses the same value, so WhatsApp calls get up to 80 ms more each way.
+#
+# A value already in waydroid.cfg stays: to choose another one change it in [properties]
+# there and run this script, then restart Waydroid.
+K=ro.boot.audio.nominal_latency_ms
+W=${1:-/var/lib/waydroid}
+[ -f "$W/waydroid.cfg" ] && [ -f "$W/waydroid_base.prop" ] || exit 0
+v=$(sed -n "s/^$K *= *//p" "$W/waydroid.cfg" | head -n 1)
+if [ -z "$v" ]; then
+    v=100
+    if grep -q '^\[properties\]' "$W/waydroid.cfg"; then
+        sed -i "/^\[properties\]/a $K = $v" "$W/waydroid.cfg"
+    else
+        printf '\n[properties]\n%s = %s\n' "$K" "$v" >> "$W/waydroid.cfg"
+    fi
+fi
+if ! grep -q "^$K=$v\$" "$W/waydroid_base.prop"; then
+    sed -i "/^$K=/d" "$W/waydroid_base.prop"
+    echo "$K=$v" >> "$W/waydroid_base.prop"
+fi
+exit 0

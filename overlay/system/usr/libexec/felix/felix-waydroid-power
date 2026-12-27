@@ -21,6 +21,8 @@
 # and switched back on with the screen (a flag file in ~/.config/felix keeps the
 # state across a host reboot). Wi-Fi and Bluetooth "scanning always available"
 # are switched off for good: Waydroid has no Wi-Fi or Bluetooth radio of its own.
+# While an Android app is in a call (a file that Waydroid's notification service
+# keeps fresh) the display may go off, but Android stays awake until the call ends.
 # Never frozen: after KEYCODE_SLEEP Android asks Waydroid to suspend and the
 # container is frozen (waydroid.cfg suspend_action = freeze). Frozen in the middle
 # of an alarm, two kernel wakeup sources of Android (epoll of system_server and a
@@ -31,11 +33,12 @@
 # Usage: felix-waydroid-power            (daemon, run by felix-waydroid-power.service)
 #        felix-waydroid-power apply      (apply the list now)
 #        felix-waydroid-power location-on (location back on, if we switched it off)
-import os, queue, subprocess, sys, threading
+import os, queue, subprocess, sys, threading, time
 
 LIST = "/home/phablet/.config/felix/waydroid-active-apps"
 STATE = "/run/felix-waydroid-power.applied"
 LOCATION_OFF = "/home/phablet/.config/felix/waydroid-location-off"
+CALL_FLAG = "/run/user/32011/felix-android-call"
 DEFAULT = "# Waydroid apps kept active with the screen off (one package per line)\ncom.whatsapp\n"
 
 
@@ -144,6 +147,23 @@ def android_auto_active():
     return "felix-aa-headunit" in out.split()
 
 
+def in_call():
+    """An Android app is in a call: the file is touched every second meanwhile."""
+    try:
+        return abs(time.time() - os.stat(CALL_FLAG).st_mtime) < 15
+    except OSError:
+        return False
+
+
+def after_call(q):
+    """The display went off during a call: look again when the call is over."""
+    while in_call():
+        time.sleep(3)
+    if not display_on:
+        q.put(False)
+
+
+display_on = True
 asleep = False      # True after we put Android to sleep, until we wake it
 
 
@@ -201,10 +221,15 @@ def worker(q):
         on = q.get()
         while not q.empty():      # only the latest state matters
             on = q.get()
+        if not on and in_call():
+            log("screen off: call in an Android app, Android left awake")
+            threading.Thread(target=after_call, args=(q,), daemon=True).start()
+            continue
         screen(on)
 
 
 def daemon():
+    global display_on
     q = queue.Queue()
     threading.Thread(target=worker, args=(q,), daemon=True).start()
     if os.environ.get("FELIX_WAYDROID_ALLOW_FREEZE") != "1":
@@ -218,7 +243,8 @@ def daemon():
             in_signal = True
         elif in_signal and line.strip().startswith("int32"):
             in_signal = False
-            q.put(line.split()[1] != "0")
+            display_on = line.split()[1] != "0"
+            q.put(display_on)
     sys.exit(1)
 
 

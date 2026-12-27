@@ -6,11 +6,13 @@
 #   felix-waydroid-setup              download from the port's public share
 #   felix-waydroid-setup DIR          use system.img, vendor.img and SHA256SUMS
 #                                     already copied to DIR (no download)
+#   felix-waydroid-setup --no-google  without the Google apps (asked otherwise)
 #   felix-waydroid-setup --force ...  reinstall over an existing Waydroid
 #                                     (WARNING: wipes the Android apps and data)
 #
 # The images are LineageOS 23.2 for Waydroid with the felix patches (host GPU,
-# camera provider), without Google apps. They go to ~/waydroid-images, which
+# camera provider), without Google apps; those come afterwards, from their own source,
+# with felix-waydroid-google. They go to ~/waydroid-images, which
 # /etc/waydroid-extra/images points to (Waydroid's "preinstalled images"
 # folder, so `waydroid init` never downloads other images over them).
 import hashlib, os, shutil, subprocess, sys, urllib.request
@@ -78,7 +80,8 @@ def read_sums(path):
 def main():
     args = sys.argv[1:]
     force = "--force" in args
-    args = [a for a in args if a != "--force"]
+    google = "--no-google" not in args
+    args = [a for a in args if a not in ("--force", "--no-google")]
     src = args[0] if args else None
 
     if os.geteuid() == 0:
@@ -87,9 +90,18 @@ def main():
         die("Waydroid is already installed. To reinstall it (this WIPES the Android "
             "apps and their data) run: felix-waydroid-setup --force")
 
-    need = 1600 << 20
+    if google:
+        print("Google apps (Play Store, Play services, Google app): they are downloaded from\n"
+              "GitHub, not from this port, about 670 MB more. Their use is under Google's terms.")
+        try:
+            google = not input("Install them too? [Y/n] ").strip().lower().startswith("n")
+        except EOFError:
+            google = False
+
+    need = (3600 if google else 1600) << 20
     if shutil.disk_usage(HOME).free < need:
-        die("not enough free space in your home folder (about 1.6 GB is needed)")
+        die("not enough free space in your home folder (about "
+            + ("3.6" if google else "1.6") + " GB is needed)")
 
     os.makedirs(DEST, exist_ok=True)
     sums_path = os.path.join(DEST, "SHA256SUMS")
@@ -128,10 +140,13 @@ def main():
     if subprocess.run(cmd).returncode:
         die("waydroid init failed; see /var/lib/waydroid/waydroid.log")
 
+    if google and subprocess.run(["/usr/bin/felix-waydroid-google"]).returncode:
+        say("Android is installed, but without the Google apps. To try again: felix-waydroid-google")
+        google = False
+
     say("done. Open Waydroid from the app drawer; the first start takes a while.")
     say("Optional extras (your own choice and responsibility):")
-    print("  - Google Play is not included. See the port's README (Waydroid section)\n"
-          "    for how to add it yourself.\n"
+    print(("" if google else "  - Google apps: felix-waydroid-google\n") +
           "  - Apps that check device integrity: felix-waydroid-magisk (docs/09).\n"
           "  - Apps kept running with the screen off: felix-waydroid-apps", flush=True)
 

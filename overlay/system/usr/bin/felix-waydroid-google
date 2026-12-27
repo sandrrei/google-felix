@@ -1,0 +1,396 @@
+#!/usr/bin/python3
+# Felix: Google apps (Play Store, Play services, Google app, ...) for Waydroid.
+#
+#   felix-waydroid-google            install
+#   felix-waydroid-google remove     take them out again (Android apps and data stay)
+#   felix-waydroid-google status
+#
+# The Android images of this port have no Google apps, because Google does not allow
+# others to redistribute them. This downloads them on your phone (about 670 MB) from the
+# repository that the Waydroid project for Android 16 builds with, at one fixed version,
+# checks every file and puts them in Waydroid's overlay folder. The images stay as they
+# are, so an update of the images keeps them. Only the four small settings packages at the
+# end of this file come with it (GPL-2.0, sources in the same repository, overlay/).
+import base64, hashlib, io, os, shutil, subprocess, sys, tarfile, time, urllib.request
+
+REPO = "WayDroid-ATV/android_vendor_gapps"
+COMMIT = "ec0a1d74e0d8f6e23786282c22836d4396f13f03"
+URL = f"https://raw.githubusercontent.com/{REPO}/{COMMIT}/"
+WORK = os.environ.get("FELIX_WAYDROID_WORK", "/var/lib/waydroid")
+OVERLAY = os.path.join(WORK, "overlay/system")
+LIST = os.path.join(WORK, "felix-google.list")
+CACHE = os.path.expanduser("~/.cache/felix-waydroid-google")
+
+
+def say(msg):
+    print("felix-waydroid-google: " + msg, flush=True)
+
+
+def die(msg):
+    say("ERROR: " + msg)
+    sys.exit(1)
+
+
+def files():
+    for line in FILES.split("\n"):
+        if line:
+            sha, size, path = line.split()
+            yield sha, int(size), path
+
+
+def target(path):
+    """arm64/proprietary/product/x.apk.01 -> product/x.apk"""
+    path = path.split("/proprietary/", 1)[1]
+    return path[:-3] if path[-3:-1] == ".0" else path
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch(sha, size, path, dest):
+    if os.path.exists(dest) and os.path.getsize(dest) == size and sha256(dest) == sha:
+        return
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(URL + path, timeout=60) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            if sha256(dest) == sha:
+                return
+            err = "checksum mismatch"
+        except OSError as e:
+            err = e
+        time.sleep(3 * attempt)
+    die(f"could not download {os.path.basename(path)}: {err}. What is already here is kept: run it again")
+
+
+def stop_android():
+    subprocess.run(["waydroid", "session", "stop"], stderr=subprocess.DEVNULL)
+    subprocess.run(["sudo", "systemctl", "stop", "waydroid-container"])
+
+
+def start_container():
+    subprocess.run(["sudo", "systemctl", "start", "waydroid-container"])
+
+
+def install():
+    cfg = os.path.join(WORK, "waydroid.cfg")
+    if not os.path.exists(cfg):
+        die("Waydroid is not installed yet: run felix-waydroid-setup")
+    if "mount_overlays = False" in open(cfg).read():
+        die("mount_overlays is False in waydroid.cfg: this needs it to be True")
+    if not os.path.exists(LIST) and os.path.exists(
+            os.path.join(WORK, "rootfs/system/product/priv-app/GmsCore/GmsCore.apk")):
+        die("this Android image has the Google apps already")
+    todo = list(files())
+    total = sum(s for _, s, _ in todo)
+    if shutil.disk_usage(os.path.dirname(CACHE) if os.path.isdir(os.path.dirname(CACHE))
+                         else os.path.expanduser("~")).free < 3 * total:
+        die("not enough free space (about 2 GB is needed during the installation)")
+    say(f"downloading {total >> 20} MB from github.com/{REPO}")
+    parts, stage = os.path.join(CACHE, "parts"), os.path.join(CACHE, "system")
+    os.makedirs(parts, exist_ok=True)
+    shutil.rmtree(stage, ignore_errors=True)
+    done = 0
+    for sha, size, path in todo:
+        part = os.path.join(parts, sha)
+        fetch(sha, size, path, part)
+        done += size
+        print(f"  {done * 100 // total:3d}%  {os.path.basename(path)}", flush=True)
+        out = os.path.join(stage, target(path))
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        with open(part, "rb") as i, open(out, "ab") as o:    # big files come in parts, in order
+            shutil.copyfileobj(i, o, 1 << 20)
+    rro = os.path.join(stage, "product/overlay")
+    os.makedirs(rro)
+    with tarfile.open(fileobj=io.BytesIO(base64.b64decode(RRO)), mode="r:xz") as t:
+        for m in t.getmembers():
+            with open(os.path.join(rro, os.path.basename(m.name)), "wb") as f:
+                f.write(t.extractfile(m).read())
+    say("downloaded and checked. Installing (asks for your passcode); Android stops now")
+    stop_android()
+    r = subprocess.run(["sudo", "env", "FELIX_WAYDROID_WORK=" + WORK, sys.executable,
+                        os.path.abspath(__file__), "--root-install", stage]).returncode
+    start_container()
+    if r:
+        die("the installation failed")
+    shutil.rmtree(CACHE, ignore_errors=True)
+    say("done. Open Waydroid; the next start takes longer.")
+    say("If the Play Store does not let you sign in, Google must know this device first:\n"
+        "    docs/14-waydroid-public-image.md in the port's repository, \"Register the device\"")
+
+
+def root_install(stage):
+    root_remove()
+    names = []
+    for d, _, fs in os.walk(stage):
+        names += [os.path.relpath(os.path.join(d, f), stage) for f in fs]
+    with open(LIST, "w") as f:                  # first, so that remove works after a failure
+        f.write("\n".join(sorted(names)) + "\n")
+    for n in names:
+        dst = os.path.join(OVERLAY, n)
+        d, new = os.path.dirname(dst), []
+        while not os.path.isdir(d):
+            new.append(d)
+            d = os.path.dirname(d)
+        for d in reversed(new):
+            os.mkdir(d)
+            os.chmod(d, 0o755)
+        shutil.copyfile(os.path.join(stage, n), dst)
+        os.chown(dst, os.geteuid(), os.getegid())
+        os.chmod(dst, 0o644)
+    os.sync()
+
+
+def root_remove():
+    if not os.path.exists(LIST):
+        return
+    for n in open(LIST).read().split("\n"):
+        if not n:
+            continue
+        p = os.path.join(OVERLAY, n)
+        if os.path.exists(p):
+            os.unlink(p)
+        d = os.path.dirname(p)
+        while d != OVERLAY and os.path.isdir(d) and not os.listdir(d):
+            os.rmdir(d)
+            d = os.path.dirname(d)
+    os.unlink(LIST)
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "install"
+    if cmd == "--root-install":
+        return root_install(sys.argv[2])
+    if cmd == "--root-remove":
+        return root_remove()
+    if os.geteuid() == 0 and "FELIX_WAYDROID_WORK" not in os.environ:
+        die("run it as phablet, not with sudo (it asks for your passcode when needed)")
+    if cmd == "install":
+        install()
+    elif cmd == "remove":
+        if not os.path.exists(LIST):
+            die("not installed with this command")
+        stop_android()
+        r = subprocess.run(["sudo", "env", "FELIX_WAYDROID_WORK=" + WORK, sys.executable,
+                            os.path.abspath(__file__), "--root-remove"]).returncode
+        start_container()
+        say("removed" if not r else "ERROR: could not remove them")
+        return r
+    elif cmd == "status":
+        say("installed" if os.path.exists(LIST) else "not installed with this command")
+    else:
+        die("use: install, remove or status")
+
+
+FILES = """
+5f0cc86a3fab53184d728c30a7e1c6c2530f791ffae6066b7d05bd30a82b7ebe 6852628 arm64/proprietary/product/app/MarkupGoogle_v2/MarkupGoogle_v2.apk
+775a036508f6fd4607414cdcb200203ca872554ef948f2b96a56250e2c89e0e1 69844065 arm64/proprietary/product/app/SpeechServicesByGoogle/SpeechServicesByGoogle.apk
+db5d112394079902f800b4361fb7e44b81880f0cc2e8aeca561adaf0b01a4b0c 36467696 arm64/proprietary/product/app/talkback/talkback.apk
+41a39a7410dfe3e90d530aeca84cb4dfbe2c2e411ca7470cb32e93625a5f33e0 1112352 arm64/proprietary/product/lib64/libjni_latinimegoogle.so
+f58c89daf0a10499c5d0cead948d102b8a67254517bf1f540e3fb22bee1223c6 103809024 arm64/proprietary/product/priv-app/GmsCore/GmsCore.apk.00
+12f1c8d829d2f3e47a64784e36593a66a6f44370171ef9feeb99cdb41ff254ed 71541606 arm64/proprietary/product/priv-app/GmsCore/GmsCore.apk.01
+8ee254546102d2a6accf269abe62869c54b098e1ba54fd538a47d2f79b9991d2 88697354 arm64/proprietary/product/priv-app/Phonesky/Phonesky.apk
+c7132483ae33fb7e3d01e36d7a0e2cc5040db3e698c0756b971c3744473c9c1f 103809024 arm64/proprietary/product/priv-app/Velvet/Velvet.apk.00
+ee84a29bbcad358f4f9d81a7e511ec92645f09f632d91ed284c9a5b95c3859d4 103809024 arm64/proprietary/product/priv-app/Velvet/Velvet.apk.01
+370d2ea276599d627e5f8e8acac37f6b222090c92cf874e92f602eba00a7e9f4 46873756 arm64/proprietary/product/priv-app/Velvet/Velvet.apk.02
+ea8fffab89ca4ac161057d21b5abe0f9e6cd7bb2f9970df3173c02c23a21b8fd 14297378 arm64/proprietary/system_ext/priv-app/SetupWizard/SetupWizard.apk
+0b3aa6f8d4bc16645b26136dbc228f3a0fe503c01f54892f577715f61e3ef5a7 3117863 common/proprietary/product/app/GoogleCalendarSyncAdapter/GoogleCalendarSyncAdapter.apk
+5396a4ddf818f69a51d34a10ab23c8356add171ef2394f5bbca9e63b74594f4e 1505961 common/proprietary/product/app/GoogleContactsSyncAdapter/GoogleContactsSyncAdapter.apk
+3f65c5fb9da1e341590373497a520c18b286eb44946d0b1b6a8e588e6985acdb 491242 common/proprietary/product/app/PrebuiltExchange3Google/PrebuiltExchange3Google.apk
+4513efc5d1e2efe0619d1b3551a6016813a02beb862c849ef6d6e26f7335ea9c 3521 common/proprietary/product/etc/default-permissions/default-permissions-google.xml
+250a22a5b0fd63140ae3842404d3ea85b5f390962d8350c96ff4b7ce4029a4f3 1453 common/proprietary/product/etc/default-permissions/default-permissions-mtg.xml
+29e185019f9f244adc396e40e2ee1d482fd98d515f4aec9feacd6b685cab1a66 95 common/proprietary/product/etc/init/gapps.rc
+b3b530828259e81adffbd78cd64735afe65849f78dc2bb09b62e14b8ddef3244 610 common/proprietary/product/etc/permissions/com.google.android.dialer.support.xml
+52a29afb2c2657624a7e66f47b70a26ad503c1f5f107347980e9d8f6d5574605 29364 common/proprietary/product/etc/permissions/privapp-permissions-google-product.xml
+ba124a28fed8760be03259311766556e29ac5ac766842362c571bf029071d356 362 common/proprietary/product/etc/permissions/privapp-permissions-mtg.xml
+1a78f5d70b87441c7d13384179e377f4f3105be25814eef05cd95d1b736775b9 1484 common/proprietary/product/etc/security/fsverity/gms_fsverity_cert.der
+364372d5bb87bbf22b2628b14e2b56d521fb17ce27df804713c6fbea2eb2088c 136 common/proprietary/product/etc/sysconfig/d2d_cable_migration_feature.xml
+47612877a9484d9426a9964843016f0da34153f7f1446fbabcfba7e469790cd1 4259 common/proprietary/product/etc/sysconfig/google-hiddenapi-package-allowlist.xml
+edf812885b78966b74f121d13d1ef7120aeab2b51211182b709bfb3c93b91330 6127 common/proprietary/product/etc/sysconfig/google.xml
+1168d925f94032c7e464e225f8eda63f530bfae9d200630e4ed65bcc8bc2a9d3 320 common/proprietary/product/etc/sysconfig/sysconfig-mtg.xml
+eb737eb93ffa855638793cf898c9bb73dff81fa48fa0ecaf7707280a9f1b2753 118 common/proprietary/product/etc/sysconfig/wellbeing.xml
+584859f94fe2dd0c4aec65f514a990b6f4fc8290bfd7565e2fe036d761aee89e 946 common/proprietary/product/framework/com.google.android.dialer.support.jar
+ccf1a6bac466b83e2c4fe16871ff536062598fba95deb98d7fcc1acf2b8469d9 3787604 common/proprietary/product/priv-app/AndroidAutoStub/AndroidAutoStub.apk
+e9fb81095b86cf2429040f45bf0be7f75481a30dbd5b80e26c9d3210a5ac7971 1571073 common/proprietary/product/priv-app/GooglePartnerSetup/GooglePartnerSetup.apk
+03a5ff1e45a4156bbd97d76cbfa40a5d8c210538e03d36a3f7a0b0a0ee07f67a 16652568 common/proprietary/product/priv-app/GoogleRestore/GoogleRestore.apk
+9add03eb90ab2b9297f7669b2973d43e97cb58abd7d66e948a8e6481a5052545 23127349 common/proprietary/product/priv-app/Wellbeing/Wellbeing.apk
+9fa1a0cc067411bba99803e216db8485fe5b921771fa2b9bfeb0ea1d9ee0c805 4569 common/proprietary/system_ext/etc/permissions/privapp-permissions-google-system-ext.xml
+6b2ecd2f310410bc368202e9d97ef7b443d7c02947c845dd351b04ec040683f3 528152 common/proprietary/system_ext/priv-app/GoogleFeedback/GoogleFeedback.apk
+41c0d547ac1466e87ccf783e36192cacbda0f6010128327a2503b4330dc8b534 4387851 common/proprietary/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk
+"""
+
+# product/overlay: GmsOverlay, GmsSettingsOverlay, GmsSettingsProviderOverlay,
+# GmsSetupWizardOverlay, built from overlay/ of the repository
+RRO = """
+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
+weyT3bHEZ/sCAAAAAARZWg==
+"""
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -196,6 +196,8 @@ class Bridge:
         if not entry.startswith("waydroid."):
             return
         self.waydroid.add(msg.get_sender())
+        if str(args[6].get("category", "")).startswith("call."):
+            return    # a call is not a message (a missed call is kept)
         pkg = entry[len("waydroid."):]
         app_name, summary, body = str(args[0]), str(args[3]), str(args[4])
         if pkg not in self.apps:
