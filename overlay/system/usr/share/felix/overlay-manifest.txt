@@ -11,6 +11,7 @@
 /usr/lib/aarch64-linux-gnu/libmir1server.so.53 libmir1server53 1.8.3-0ubports1+0~20260922183534.3+ubports24.04.2~1.gbp5e637d
 /usr/lib/aarch64-linux-gnu/libqt5mir1server.so.1 libqt5mir1server1 0.7.2+0~20261126142233.7+ubports24.04.2~1.gbp59ab05
 /usr/lib/aarch64-linux-gnu/lomiri/qml/Lomiri/Launcher/libLomiriLauncher-qml.so lomiri-private 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
+/usr/lib/aarch64-linux-gnu/lomiri/qml/WindowManager/libwindowmanager-qml.so lomiri-private 0.5.0+0~20260910085057.5+ubports24.04.2~1.gbp0bd07c
 /usr/lib/aarch64-linux-gnu/qt5/plugins/mediaservice/libaalcamera.so cameraplugin-aal 0.5.1+ubports0~20260427154349.6~a167428+ubports24.04.2
 /usr/lib/lxc-android-config/common.sh lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
 /usr/lib/lxc-android-config/lxc-android-ready lxc-android-config 1.1+0~20261028124925.9+ubports24.04.2~1.gbp4f6036
