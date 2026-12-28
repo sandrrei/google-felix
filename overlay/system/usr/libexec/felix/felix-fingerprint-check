@@ -1,0 +1,35 @@
+#!/bin/sh
+# felix-fingerprint-check: may the fingerprint be used on this phone? (0 = yes, 1 = no)
+#
+# Trusty, the phone's secure system, comes with the bootloader. With the one of the Android
+# 16 bootloader (felix-16.4-14540572, Trusty build 14509655) the first use of the
+# fingerprint after a clean install crashed Trusty's own storage ("Assert fail:
+# !block_cache_entry_data_is_dirty", block_get_cleared_super), and the kernel restarts the
+# phone when Trusty dies: it was enough to open the Fingerprint page (2026-12-28). The build
+# of the Android 17 bootloader felix-17.0-16466937 works, so an older one is refused.
+#
+# biometryd asks this before it starts. Without biometryd System Settings has no
+# "Fingerprint" entry and the lock screen asks for the passcode only.
+#
+# The user's choice comes first, in ~/.config/felix/fingerprint: "on" (use it anyway) or
+# "off". It counts from the next start of the phone.
+GOOD=16435524
+V=${1:-/sys/devices/platform/trusty/trusty_version}
+C=${2:-/home/phablet/.config/felix/fingerprint}
+log() { echo "felix-fingerprint-check: $*"; }
+
+case "$(cat "$C" 2>/dev/null)" in
+    on) log "on, chosen by the user"; exit 0 ;;
+    off) log "off, chosen by the user"; exit 1 ;;
+esac
+b=$(sed -n 's/.*Build: *\([0-9][0-9]*\).*/\1/p' "$V" 2>/dev/null | head -n 1)
+if [ -z "$b" ]; then
+    log "Trusty build not known, allowed"
+    exit 0
+fi
+if [ "$b" -lt "$GOOD" ]; then
+    log "off: Trusty build $b is older than $GOOD and could restart the phone"
+    exit 1
+fi
+log "Trusty build $b, allowed"
+exit 0

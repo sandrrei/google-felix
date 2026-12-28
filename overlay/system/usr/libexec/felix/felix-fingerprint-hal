@@ -21,6 +21,12 @@ while [ "$i" -lt 60 ]; do
     i=$((i + 1)); sleep 1
 done
 
+# not on a phone where the first use would restart it; stop what Android's init started
+if ! /usr/libexec/felix/felix-fingerprint-check; then
+    in_android /system/bin/setprop ctl.stop fps_hal
+    exit 0
+fi
+
 # place the client inside the container via the host path (lxc-attach does not
 # forward stdin under systemd, so no pipe/redirect)
 mkdir -p "$HOSTDIR"
