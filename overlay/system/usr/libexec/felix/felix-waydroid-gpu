@@ -11,7 +11,8 @@
 #
 # Revert: remove the waydroid-container drop-in zz-felix-gpu.conf, the links in
 # /var/lib/waydroid/overlay/vendor and the three lines from waydroid_settings.
-O=/var/lib/waydroid/overlay/vendor
+O=${2:-/var/lib/waydroid}/overlay/vendor
+H=${1:-/home/phablet}
 mkdir -p "$O/lib64/hw" "$O/lib"
 for l in libc++.so libdmabufheap.so; do
     ln -sfn "/vendor_extra/lib64/$l" "$O/lib64/$l"
@@ -19,19 +20,32 @@ for l in libc++.so libdmabufheap.so; do
 done
 ln -sfn /vendor_extra/lib64/hw/vulkan.mali.so "$O/lib64/hw/vulkan.mali.so"
 
-# The settings file lives in the user's Waydroid data, which exists after the
-# first session start.
-for d in /home/*/.local/share/waydroid/data/misc; do
-    [ -d "$d" ] || continue
-    f="$d/waydroid_settings"
-    touch "$f"
-    for kv in ro.hardware.egl=mali ro.hardware.vulkan=mali ro.hardware.gralloc=android; do
-        k=${kv%%=*}
-        if grep -q "^$k=" "$f"; then
-            sed -i "s|^$k=.*|$kv|" "$f"
-        else
-            echo "$kv" >> "$f"
-        fi
-    done
+# The settings file lives in the user's Waydroid data (/data/misc in Android). On a clean
+# install that folder does not exist yet, and this script does not run again when a session
+# starts later: without the file Android starts with angle/pastel/default, SurfaceFlinger
+# crashes every 5 s and the screen stays blank until the phone is restarted (second Fold,
+# 2026-12-28). So the folders are made here, with the owners that Waydroid and Android give
+# them. The same values in waydroid.cfg would not do: waydroid-init replaces them.
+[ -d "$H" ] || exit 0
+own=$(stat -c %u:%g "$H")
+d=$H
+for p in .local share waydroid data; do
+    d="$d/$p"
+    [ -d "$d" ] || { mkdir "$d" && chown "$own" "$d"; } || exit 0
+done
+d="$d/misc"
+if [ ! -d "$d" ]; then
+    # system:misc 1771, as Android's init makes it
+    mkdir "$d" && chown 1000:9998 "$d" && chmod 1771 "$d" || exit 0
+fi
+f="$d/waydroid_settings"
+[ -e "$f" ] || { : > "$f" && chown 1000:1000 "$f" && chmod 660 "$f"; } || exit 0
+for kv in ro.hardware.egl=mali ro.hardware.vulkan=mali ro.hardware.gralloc=android; do
+    k=${kv%%=*}
+    if grep -q "^$k=" "$f"; then
+        sed -i "s|^$k=.*|$kv|" "$f"
+    else
+        echo "$kv" >> "$f"
+    fi
 done
 exit 0
