@@ -42,5 +42,7 @@ while [ "$a" -lt 6 ]; do
     log "HAL not up on try $a, waiting"
     sleep 15
 done
-log "fingerprint HAL did not come up"
+# Android init restarts a failing HAL every few seconds: do not leave it looping
+in_android /system/bin/setprop ctl.stop fps_hal
+log "fingerprint HAL did not come up, stopped"
 exit 1

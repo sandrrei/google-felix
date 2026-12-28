@@ -9,8 +9,8 @@
 # - vendor.health-gs201: its uevent socket (EPOLLWAKEUP) gets the battery
 #   events sent at suspend and aborted every attempt. Ubuntu Touch reads the
 #   battery from /sys/class/power_supply (UPower), not from this HAL.
-# - fps_hal: the fingerprint HAL fails to open the sensor and restarts in a
-#   loop (TEE calls through trusty); fingerprint is not used yet.
+# - fps_hal: no longer stopped (2026-12-28): felix-fingerprint-hal starts it,
+#   and stopping it here cost the first try, about 30 s at every start.
 # - gxp_logging, edgetpu_logging: DSP/TPU diagnostic logging.
 # - nfc_hal_service: no longer stopped (2026-12-19): nfcd uses it for NFC. The
 #   repowerd nfcd plugin stops polling while the screen is off.
@@ -41,10 +41,10 @@ if [ "$(A /system/bin/getprop persist.vendor.ril.log_mask)" != 0 ]; then
     echo "felix-power-tweaks: RIL logging disabled (effective from next RIL start)"
 fi
 
-for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging storaged; do
+for s in vendor.health-gs201 gxp_logging edgetpu_logging storaged; do
     A /system/bin/setprop ctl.stop "$s"
 done
 sleep 2
-for s in vendor.health-gs201 fps_hal gxp_logging edgetpu_logging storaged; do
+for s in vendor.health-gs201 gxp_logging edgetpu_logging storaged; do
     echo "felix-power-tweaks: $s $(A /system/bin/getprop init.svc.$s)"
 done
