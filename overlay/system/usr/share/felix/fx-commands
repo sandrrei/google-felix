@@ -24,8 +24,7 @@ GPS: phone only                           | /usr/libexec/felix/felix-gps-source 
 GPS: automatic (radio when it answers)    | /usr/libexec/felix/felix-gps-source auto
 Android Auto: last log lines              | journalctl -u felix-aa-wireless -n 30 --no-pager
 Android Auto: restart the bridge          | sudo systemctl restart felix-aa-wireless
-Android Auto: bridge on                   | sudo systemctl start felix-aa-wireless; sleep 1; systemctl is-active felix-aa-wireless
-Android Auto: bridge off (until reboot)   | sudo systemctl stop felix-aa-wireless; systemctl is-active felix-aa-wireless
+Android Auto: head unit server, start by hand | sudo waydroid shell -- am start-foreground-service -n com.google.android.projection.gearhead/.companion.DeveloperHeadUnitNetworkService
 Mobile data: restart the network indicator (missing icon) | systemctl --user restart lomiri-indicator-network.service
 Mobile data: watchdog log                 | journalctl -u felix-data-watchdog -n 10 --no-pager
 Calls: VoLTE, experimental (state)        | /usr/libexec/felix/felix-volte status
