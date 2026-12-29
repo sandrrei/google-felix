@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+# Felix: mirror Ubuntu Touch's silent mode into Waydroid.
+#
+# Android in Waydroid does not know the phone's silent switch, so its apps
+# (WhatsApp, Telegram, ...) keep ringing when Ubuntu Touch is silenced. This
+# service follows UT's SilentMode (AccountsService) and, while it is on, mutes
+# only Waydroid's RING and NOTIFICATION streams. Media (videos, music, games)
+# is never touched, like Android's own silent mode. It does nothing while an
+# Android call is in progress, and re-applies after.
+#
+# Runs as a systemd system service (felix-waydroid-silent.service), after
+# repowerd/Waydroid. No arguments.
+import json, os, subprocess, threading, time
+
+SOUND_IFACE = "com.lomiri.touch.AccountsService.Sound"
+USER_PATH = "/org/freedesktop/Accounts/User32011"
+# Next to Waydroid's own data, not in /run: Android keeps the muted volume over a
+# restart, so the volume to go back to must survive it too.
+STATE = "/var/lib/waydroid/felix-silent.saved"
+CALL_FLAG = "/run/user/32011/felix-android-call"
+STREAM_RING = 2
+STREAM_NOTIFICATION = 5
+DEFAULT_VOL = 5
+
+
+def log(msg):
+    print("felix-waydroid-silent: " + msg, flush=True)
+
+
+def run(cmd, timeout=15):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except Exception as e:
+        log("cmd failed (%s): %s" % (" ".join(cmd), e))
+        return None
+
+
+def waydroid_running():
+    return run(["lxc-info", "-P", "/var/lib/waydroid/lxc", "-n", "waydroid", "-sH"], 10) == "RUNNING"
+
+
+def in_call():
+    try:
+        return (time.time() - os.stat(CALL_FLAG).st_mtime) < 15
+    except OSError:
+        return False
+
+
+def get_vol(setting):
+    out = run(["waydroid", "shell", "--", "settings", "get", "system", setting])
+    try:
+        return int(out)
+    except (TypeError, ValueError):
+        return None
+
+
+def set_stream(stream, value):
+    run(["waydroid", "shell", "--", "cmd", "media_session", "volume",
+         "--stream", str(stream), "--set", str(value)])
+
+
+def read_silent():
+    """Current UT SilentMode, or None if it can't be read."""
+    out = run(["gdbus", "call", "--system", "--dest", "org.freedesktop.Accounts",
+               "--object-path", USER_PATH, "--method",
+               "org.freedesktop.DBus.Properties.Get", SOUND_IFACE, "SilentMode"])
+    if out is None:
+        return None
+    if "true" in out:
+        return True
+    if "false" in out:
+        return False
+    return None
+
+
+def save_state(ring, notif):
+    try:
+        with open(STATE, "w") as f:
+            json.dump({"ring": ring, "notification": notif}, f)
+    except Exception as e:
+        log("save state failed: %s" % e)
+
+
+def load_state():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def clear_state():
+    try:
+        os.remove(STATE)
+    except OSError:
+        pass
+
+
+lock = threading.Lock()
+
+
+def apply(silent):
+    """Make Waydroid match the silent state. Idempotent via the state file:
+    muted  <=> the state file exists."""
+    with lock:
+        if not waydroid_running():
+            return
+        if in_call():
+            return  # the periodic thread will retry once the call ends
+        muted = os.path.exists(STATE)
+        if silent and not muted:
+            ring = get_vol("volume_ring")
+            notif = get_vol("volume_notification")
+            if ring is None and notif is None:
+                return  # could not talk to Waydroid; try again later
+            save_state(DEFAULT_VOL if ring is None else ring,
+                       DEFAULT_VOL if notif is None else notif)
+            set_stream(STREAM_RING, 0)
+            set_stream(STREAM_NOTIFICATION, 0)
+            log("silent on: ring and notification muted in Waydroid")
+        elif not silent and muted:
+            st = load_state() or {}
+            set_stream(STREAM_RING, st.get("ring", DEFAULT_VOL))
+            set_stream(STREAM_NOTIFICATION, st.get("notification", DEFAULT_VOL))
+            clear_state()
+            log("silent off: ring and notification restored")
+
+
+def periodic():
+    """Fallback: catch Waydroid coming up, a finished call, or a missed signal."""
+    while True:
+        time.sleep(30)
+        s = read_silent()
+        if s is not None:
+            apply(s)
+
+
+def watch():
+    """React to any change on the user's AccountsService object."""
+    mon = subprocess.Popen(
+        ["dbus-monitor", "--system", "type='signal',path='" + USER_PATH + "'"],
+        stdout=subprocess.PIPE, text=True)
+    last = 0.0
+    for _line in mon.stdout:
+        now = time.time()
+        if now - last < 1.0:      # debounce bursts of signal lines
+            continue
+        last = now
+        s = read_silent()
+        if s is not None:
+            apply(s)
+
+
+def main():
+    log("starting")
+    s = read_silent()
+    if s is not None:
+        apply(s)
+    else:
+        log("could not read SilentMode yet; will react to changes")
+    threading.Thread(target=periodic, daemon=True).start()
+    while True:
+        try:
+            watch()
+        except Exception as e:
+            log("watch restarting: %s" % e)
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

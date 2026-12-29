@@ -1,0 +1,6 @@
+[Unit]
+Description=Felix quiet hours: apply the bedtime silent schedule
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/felix-quiet-hours tick

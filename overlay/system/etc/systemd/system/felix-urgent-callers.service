@@ -1,0 +1,16 @@
+[Unit]
+Description=Felix urgent callers: play a ringtone for favourite numbers while silent
+After=ofono.service repowerd.service
+Wants=ofono.service
+
+[Service]
+Type=simple
+User=phablet
+Group=phablet
+Environment=XDG_RUNTIME_DIR=/run/user/32011
+ExecStart=/usr/bin/felix-urgent-callers watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -49,3 +49,10 @@ Time zone: automatic (off)                | /usr/libexec/felix/felix-auto-timezo
 System: errors of the last 10 min         | journalctl -p err --since "-10min" --no-pager | tail -25
 System: restart Lomiri (safe, closes apps) | sudo systemd-run --unit=felix-lomiri-restart sh -c 'systemctl stop lightdm; setprop ctl.restart vendor.hwcomposer-3; sleep 4; systemctl start lightdm'
 System: free space                        | df -h / /home /userdata 2>/dev/null
+Urgent callers: list                      | felix-urgent-callers list
+Urgent callers: add a number              | sh -c 'printf "Number: "; read n; felix-urgent-callers add "$n"'
+Urgent callers: remove a number           | sh -c 'felix-urgent-callers list; printf "Remove which number: "; read n; felix-urgent-callers del "$n"'
+Bedtime (quiet hours): status             | felix-quiet-hours status
+Bedtime (quiet hours): set start/end      | sh -c 'printf "Start HH:MM: "; read s; printf "End HH:MM: "; read e; felix-quiet-hours set "$s" "$e"'
+Bedtime (quiet hours): on                 | felix-quiet-hours on
+Bedtime (quiet hours): off                | felix-quiet-hours off

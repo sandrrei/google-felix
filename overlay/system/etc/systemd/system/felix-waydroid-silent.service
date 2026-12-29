@@ -1,0 +1,12 @@
+[Unit]
+Description=Mirror Ubuntu Touch silent mode into Waydroid (ring/notification only)
+After=repowerd.service waydroid-container.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/felix-waydroid-silent
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

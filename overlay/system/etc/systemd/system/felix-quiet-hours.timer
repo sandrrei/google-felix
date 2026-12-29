@@ -1,0 +1,10 @@
+[Unit]
+Description=Run felix-quiet-hours every minute
+
+[Timer]
+OnCalendar=*:0/1
+AccuracySec=15s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

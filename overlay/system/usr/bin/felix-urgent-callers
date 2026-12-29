@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+# Felix: let urgent/favourite numbers be heard while the phone is silent.
+#
+# While Ubuntu Touch is silent, an incoming cellular call can't be made to
+# ring (UT latches vibrate-only the instant the call arrives, and un-muting
+# afterwards doesn't start the ringtone). So instead, for a number on your
+# urgent list, this service PLAYS a ringtone itself for the duration of the
+# call and stops when you answer or it ends. UT's vibration continues as
+# usual. The global silent switch and media are never touched.
+#
+# Runs as a systemd service AS THE phablet USER (it needs the audio session).
+# Cellular calls only (ofono); WhatsApp/Waydroid calls are a separate path.
+#
+# Manage the list (as phablet):
+#   felix-urgent-callers add 912345678
+#   felix-urgent-callers del 912345678
+#   felix-urgent-callers list
+#   felix-urgent-callers status
+#
+# List file:     ~/.config/felix/urgent-callers   (one number per line, '#' comment)
+# Ringtone file: ~/.config/felix/urgent-ringtone   (first line = path; optional)
+import os, pwd, re, signal, subprocess, sys
+
+HOME = pwd.getpwuid(os.getuid()).pw_dir
+LIST_FILE = HOME + "/.config/felix/urgent-callers"
+RINGTONE_FILE = HOME + "/.config/felix/urgent-ringtone"
+DEFAULT_RINGTONE = "/usr/share/sounds/ubuntu/ringtones/Ubuntu.ogg"
+ACC_DEST = "org.freedesktop.Accounts"
+ACC_PATH = "/org/freedesktop/Accounts/User32011"
+ACC_IFACE = "com.lomiri.touch.AccountsService.Sound"
+
+os.environ.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+
+
+def log(msg):
+    print("felix-urgent-callers: " + msg, flush=True)
+
+
+def norm(number):
+    d = re.sub(r"\D", "", number or "")
+    return d[-9:] if len(d) >= 9 else d
+
+
+def load_list():
+    out = set()
+    try:
+        with open(LIST_FILE) as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    out.add(norm(line))
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def ringtone():
+    try:
+        with open(RINGTONE_FILE) as f:
+            p = f.readline().strip()
+            if p and os.path.exists(p):
+                return p
+    except FileNotFoundError:
+        pass
+    return DEFAULT_RINGTONE
+
+
+def get_silent():
+    cmd = ["gdbus", "call", "--system", "--dest", ACC_DEST, "--object-path", ACC_PATH,
+           "--method", "org.freedesktop.DBus.Properties.Get", ACC_IFACE, "SilentMode"]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        return r.returncode == 0 and "true" in r.stdout
+    except Exception as e:
+        log("gdbus get failed: %s" % e)
+        return False
+
+
+# --- ringing ---------------------------------------------------------------
+ring = {"path": None, "proc": None}
+
+
+def start_ring(path):
+    if ring["proc"]:
+        return
+    rt = ringtone()
+    ring["path"] = path
+    # loop the ringtone until killed; killpg stops the loop and the live paplay
+    ring["proc"] = subprocess.Popen(
+        ["sh", "-c", 'while true; do paplay "$1" || sleep 1; done', "sh", rt],
+        start_new_session=True)
+    log("urgent caller ringing while silent -> playing %s" % os.path.basename(rt))
+
+
+def stop_ring(reason):
+    p = ring["proc"]
+    if p:
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+        except Exception:
+            pass
+        try:
+            p.wait(timeout=3)
+        except Exception:
+            pass
+        log("stop ringing (%s)" % reason)
+    ring["path"] = None
+    ring["proc"] = None
+
+
+def handle_incoming(path, state, number):
+    if state != "incoming" or not path or ring["path"]:
+        return
+    if norm(number) not in load_list():
+        return
+    if get_silent():
+        start_ring(path)
+
+
+# --- dbus-monitor parsing --------------------------------------------------
+def blocks(stream):
+    block = []
+    for raw in stream:
+        line = raw.rstrip("\n")
+        if line[:7] in ("signal ", "method ") or line.startswith("error "):
+            if block:
+                yield block
+            block = [line]
+        elif block:
+            block.append(line)
+    if block:
+        yield block
+
+
+def body_props(block):
+    """Parse 'string "Key" / variant ... string "Val"' pairs from a block."""
+    props = {}
+    last = None
+    for ln in block[1:]:
+        mk = re.match(r'\s*string "([^"]+)"\s*$', ln)
+        if mk:
+            last = mk.group(1)
+            continue
+        mv = re.search(r'variant\s+string "([^"]*)"', ln)
+        if mv and last:
+            props[last] = mv.group(1)
+            last = None
+        elif "variant" in ln:
+            last = None
+    return props
+
+
+def process(block):
+    header = block[0]
+    if "member=CallAdded" in header:
+        path = None
+        for ln in block[1:]:
+            m = re.search(r'object path "([^"]+)"', ln)
+            if m:
+                path = m.group(1)
+                break
+        p = body_props(block)
+        handle_incoming(path, p.get("State"), p.get("LineIdentification"))
+    elif "member=CallRemoved" in header:
+        for ln in block[1:]:
+            m = re.search(r'object path "([^"]+)"', ln)
+            if m and m.group(1) == ring["path"]:
+                stop_ring("call removed")
+                break
+    elif "member=PropertyChanged" in header and "org.ofono.VoiceCall;" in header:
+        mp = re.search(r"path=(\S+?);", header)
+        if mp and mp.group(1) == ring["path"]:
+            st = body_props(block).get("State")
+            if st and st != "incoming":          # answered, disconnected, ...
+                stop_ring("state " + st)
+
+
+def watch():
+    log("watching ofono for urgent callers")
+    mon = subprocess.Popen(["dbus-monitor", "--system", "sender='org.ofono'"],
+                           stdout=subprocess.PIPE, text=True)
+    for block in blocks(mon.stdout):
+        try:
+            process(block)
+        except Exception as e:
+            log("process error: %s" % e)
+
+
+# --- list management -------------------------------------------------------
+def ensure_dir():
+    os.makedirs(os.path.dirname(LIST_FILE), exist_ok=True)
+
+
+def cmd_list():
+    nums = []
+    try:
+        with open(LIST_FILE) as f:
+            nums = [l.split("#", 1)[0].strip() for l in f if l.split("#", 1)[0].strip()]
+    except FileNotFoundError:
+        pass
+    if nums:
+        print("Urgent callers:")
+        for n in nums:
+            print("  " + n)
+    else:
+        print("Urgent list is empty. Add one: felix-urgent-callers add 912345678")
+
+
+def cmd_add(number):
+    ensure_dir()
+    if norm(number) in load_list():
+        print("Already in the list: %s" % number)
+        return
+    with open(LIST_FILE, "a") as f:
+        f.write(number.strip() + "\n")
+    print("Added: %s" % number)
+
+
+def cmd_del(number):
+    try:
+        with open(LIST_FILE) as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        lines = []
+    target = norm(number)
+    kept = [l for l in lines if not l.split("#", 1)[0].strip() or norm(l.split("#", 1)[0]) != target]
+    with open(LIST_FILE, "w") as f:
+        f.writelines(kept)
+    print("Removed: %s" % number)
+
+
+def cmd_status():
+    cmd_list()
+    print("Ringtone:   %s" % ringtone())
+    print("Silent now: %s" % ("on" if get_silent() else "off"))
+
+
+if __name__ == "__main__":
+    arg = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if arg == "watch":
+        watch()
+    elif arg == "list":
+        cmd_list()
+    elif arg == "add" and len(sys.argv) > 2:
+        cmd_add(sys.argv[2])
+    elif arg == "del" and len(sys.argv) > 2:
+        cmd_del(sys.argv[2])
+    elif arg == "status":
+        cmd_status()
+    else:
+        print("usage: felix-urgent-callers {watch|list|add <number>|del <number>|status}")
+        sys.exit(1)

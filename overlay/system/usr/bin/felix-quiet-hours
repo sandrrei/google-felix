@@ -1,0 +1,130 @@
+#!/bin/sh
+# Felix: bedtime / quiet-hours for Ubuntu Touch.
+#
+# Puts the phone into silent mode between a start and an end time, and
+# takes it out again. It only sets Ubuntu Touch's own SilentMode; the
+# felix-waydroid-silent service then mirrors that into Waydroid, so the
+# whole phone (UT + Android apps) goes quiet on schedule.
+#
+# Edge-triggered: it acts only when the window opens or closes, so if you
+# change silent by hand during the night it won't fight you until the next
+# boundary. Times live in a config file you can change any time.
+#
+# Usage:
+#   felix-quiet-hours status            show settings and current state
+#   felix-quiet-hours set 23:00 07:00   set start and end time, and enable
+#   felix-quiet-hours on | off          enable / disable the schedule
+#   felix-quiet-hours tick              internal, run every minute by the timer
+#
+# Off until the user switches it on ("on" or "set").
+# The config lives at ~phablet/.config/felix/quiet-hours.conf
+CONF=/home/phablet/.config/felix/quiet-hours.conf
+STATE=/run/felix-quiet-hours.state
+ACC_DEST=org.freedesktop.Accounts
+ACC_PATH=/org/freedesktop/Accounts/User32011
+ACC_IFACE=com.lomiri.touch.AccountsService.Sound
+
+RUNAS=""
+[ "$(id -u)" = 0 ] && RUNAS="sudo -n -u phablet"
+
+log() { echo "felix-quiet-hours: $1"; }
+
+# --- config helpers --------------------------------------------------------
+get() { grep -E "^$1=" "$CONF" 2>/dev/null | tail -1 | cut -d= -f2-; }
+
+ensure_conf() {
+    [ -f "$CONF" ] && return
+    mkdir -p "$(dirname "$CONF")"
+    cat > "$CONF" <<EOF
+ENABLED=0
+START=23:00
+END=07:00
+EOF
+}
+
+put() {  # put KEY VALUE
+    ensure_conf
+    if grep -qE "^$1=" "$CONF"; then
+        sed -i "s#^$1=.*#$1=$2#" "$CONF"
+    else
+        echo "$1=$2" >> "$CONF"
+    fi
+}
+
+# --- time helpers ----------------------------------------------------------
+hm2min() {  # portable: /bin/sh is dash on UT, no 10# base prefix
+    h=${1%%:*}; m=${1##*:}
+    h=${h#0}; m=${m#0}
+    echo $(( ${h:-0} * 60 + ${m:-0} ))
+}
+
+valid_hm() {
+    echo "$1" | grep -qE '^[0-2][0-9]:[0-5][0-9]$' || return 1
+    [ "${1%%:*}" -le 23 ] 2>/dev/null
+}
+
+in_window() {  # echoes 1 if now is inside [START,END), handling midnight wrap
+    s=$(hm2min "$(get START)"); e=$(hm2min "$(get END)"); n=$(hm2min "$(date +%H:%M)")
+    if [ "$s" -lt "$e" ]; then
+        { [ "$n" -ge "$s" ] && [ "$n" -lt "$e" ]; } && echo 1 || echo 0
+    else
+        { [ "$n" -ge "$s" ] || [ "$n" -lt "$e" ]; } && echo 1 || echo 0
+    fi
+}
+
+# --- silent mode -----------------------------------------------------------
+set_silent() {  # $1 = true|false
+    $RUNAS gdbus call --system --dest "$ACC_DEST" --object-path "$ACC_PATH" \
+        --method org.freedesktop.DBus.Properties.Set \
+        "$ACC_IFACE" SilentMode "<$1>" >/dev/null 2>&1
+}
+
+get_silent() {
+    $RUNAS gdbus call --system --dest "$ACC_DEST" --object-path "$ACC_PATH" \
+        --method org.freedesktop.DBus.Properties.Get \
+        "$ACC_IFACE" SilentMode 2>/dev/null | grep -q true && echo on || echo off
+}
+
+apply() {  # $1 = 1 (silence) | 0 (sound)
+    if [ "$1" = 1 ]; then set_silent true;  log "quiet hours start -> silent on"
+    else                   set_silent false; log "quiet hours end -> silent off"; fi
+}
+
+# --- commands --------------------------------------------------------------
+cmd_tick() {
+    [ "$(get ENABLED)" = 1 ] || exit 0
+    w=$(in_window)
+    last=$(cat "$STATE" 2>/dev/null)
+    if [ -z "$last" ]; then
+        # first run after boot: only silence-sync if we are inside the window;
+        # never cancel a silence the user may have set by hand outside it.
+        [ "$w" = 1 ] && apply 1
+        echo "$w" > "$STATE"
+    elif [ "$w" != "$last" ]; then
+        apply "$w"
+        echo "$w" > "$STATE"
+    fi
+}
+
+cmd_status() {
+    ensure_conf
+    echo "Quiet hours:  $(get START) -> $(get END)"
+    echo "Enabled:      $( [ "$(get ENABLED)" = 1 ] && echo yes || echo no )"
+    echo "Now:          $(date +%H:%M)  (in window: $( [ "$(in_window)" = 1 ] && echo yes || echo no ))"
+    echo "Silent now:   $(get_silent)"
+}
+
+cmd_set() {
+    valid_hm "$1" && valid_hm "$2" || { echo "usage: felix-quiet-hours set HH:MM HH:MM"; exit 1; }
+    put START "$1"; put END "$2"; put ENABLED 1
+    echo "Quiet hours set to $1 -> $2 and switched on (takes effect within a minute)"
+}
+
+case "$1" in
+    tick)        cmd_tick ;;
+    status|"")   cmd_status ;;
+    set)         cmd_set "$2" "$3" ;;
+    on)          put ENABLED 1; echo "Quiet hours enabled" ;;
+    off)         put ENABLED 0; echo "Quiet hours disabled (silent left as-is)" ;;
+    *)           echo "usage: felix-quiet-hours {status|set HH:MM HH:MM|on|off}"; exit 1 ;;
+esac
