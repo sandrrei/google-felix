@@ -1,4 +1,6 @@
 #!/bin/sh
 # felix: run by qtmir (QTMIR_FOLD_SWITCH_COMMAND) after a fold/unfold switch.
+# The on-screen keyboard is no longer restarted here: with the patched qtubuntu
+# plugins it moves to the other panel by itself, and a restart made it take
+# about 5 s to appear.
 /usr/libexec/felix/felix-cutouts auto --reload
-systemctl --user restart maliit-server

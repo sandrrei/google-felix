@@ -20,6 +20,12 @@
 # fold or unfold its backlight is switched off here; qtmir switches it back on
 # once the shell has drawn on that panel (QTMIR_PANEL_ON_FRAMES). DARK_MS is
 # only a fallback, in case qtmir does not.
+#
+# With the patched Mir platform library (tools/mir-android2-build in
+# ubuntu-touch-pixel-fold) Lomiri's own configuration switches both panels on a
+# fold, so this service leaves the power alone at that moment: two orders within
+# 0.3 s from two threads of lomiri-system-compositor could freeze it. With the
+# stock library set FELIX_PANEL_POWER_ON_FOLD=1 (as before).
 import array, fcntl, os, time
 
 from gi.repository import Gio, GLib
@@ -29,6 +35,7 @@ PATH = "/com/lomiri/SystemCompositor/Display"
 EVIOCGSW = 0x8002451b   # EVIOCGSW(2): switch states; bit 0 = SW_LID (1 = folded)
 SETTLE = 5              # seconds after a fold/unfold before the unused panel goes off
 DARK_MS = int(os.environ.get("FELIX_PANEL_DARK_MS", "3000"))  # fallback: backlight back on after a switch
+POWER_ON_FOLD = os.environ.get("FELIX_PANEL_POWER_ON_FOLD", "0") == "1"
 BL_POWER = {"internal": "/sys/class/backlight/panel0-backlight/bl_power",
             "external": "/sys/class/backlight/panel1-backlight/bl_power"}
 
@@ -133,7 +140,7 @@ def keep_dark(output):
     GLib.timeout_add(DARK_MS, light)
 
 
-def apply(reason, dark=False):
+def apply(reason, dark=False, power=True):
     is_folded = folded()
     outputs = active_outputs()
     if is_folded is None or outputs is None:
@@ -145,6 +152,8 @@ def apply(reason, dark=False):
     on = {"internal": internal, "external": external}
     if dark:
         keep_dark(use)
+    if not power:
+        return
     if on[use] == 0:
         t0 = time.monotonic()
         lsc("TurnOn", use)
@@ -194,7 +203,7 @@ def on_lid(fd, condition):
         GLib.timeout_add_seconds(5, find_lid)
         return False
     settle_until = time.monotonic() + SETTLE
-    apply("fold" if folded() else "unfold", dark=True)   # turns on the panel now in use
+    apply("fold" if folded() else "unfold", dark=True, power=POWER_ON_FOLD)
     GLib.timeout_add(int(SETTLE * 1000) + 200, settled)
     return True
 
