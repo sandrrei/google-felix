@@ -20,10 +20,7 @@ def makeWaydroidDesktopFile(apps_dir, hide):
     if os.path.isfile(desktop_file_path) and not os.access(desktop_file_path, os.W_OK):
         logging.info(f"Desktop file '{desktop_file_path}' is not writeable, not updating it")
     else:
-        if os.path.isfile(desktop_file_path):
-            os.remove(desktop_file_path)
-        with open(desktop_file_path, "w") as desktop_file:
-            desktop_file.write(f"""\
+        content = f"""\
 [Desktop Entry]
 Type=Application
 Name=Waydroid
@@ -33,7 +30,17 @@ X-Purism-FormFactor=Workstation;Mobile;
 X-Lomiri-Supported-Orientations=primary;landscape;portrait;invertedLandscape;invertedPortrait;
 Icon=/usr/share/icons/hicolor/512x512/apps/waydroid.png
 NoDisplay={str(hide).lower()}
-""")
+"""
+        # felix: leave an unchanged file alone. Deleting and writing it again at
+        # every start gives a second Waydroid icon in the Lomiri app drawer.
+        try:
+            with open(desktop_file_path) as desktop_file:
+                if desktop_file.read() == content:
+                    return
+        except (OSError, UnicodeDecodeError):
+            pass
+        with open(desktop_file_path, "w") as desktop_file:
+            desktop_file.write(content)
 
     os.chown(desktop_file_path, 32011, 32011) # phablet user on Ubuntu Touch
     os.chmod(desktop_file_path, 0o644)
