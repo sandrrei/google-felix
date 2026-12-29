@@ -2,15 +2,15 @@
 # felix: who answers the car's Android Auto, our Ubuntu Touch application or Waydroid.
 # The choice stays after a reboot.
 #
+#   felix-aa-mode waydroid   Android Auto in Waydroid; the default
 #   felix-aa-mode ut         our Ubuntu Touch applications (linauto-ubuntu-touch in
-#                            ~/linauto-ut), started by themselves; the default
-#   felix-aa-mode waydroid   Android Auto in Waydroid
+#                            ~/linauto-ut), started by themselves from then on
 #   felix-aa-mode off        nobody
 #   felix-aa-mode            which one is on
 #
 # Run it as phablet, not with sudo.
 APP=${LINAUTO_DIR:-$HOME/linauto-ut}
-C=$HOME/.config/felix      # aa-waydroid or aa-off in it: the services look for them; none: ut
+C=$HOME/.config/felix      # aa-ut or aa-off in it: the services look for them; none: Waydroid
 export PULSE_SERVER=unix:/run/user/$(id -u)/pulse/native
 
 # what is left of a run by hand in the Terminal (car.sh)
@@ -28,7 +28,7 @@ stop_ut() {
     systemctl --user stop linauto-car
     stop_hand
 }
-mode() { mkdir -p "$C" && rm -f "$C/aa-waydroid" "$C/aa-off"; [ "$1" = ut ] || : > "$C/aa-$1"; }
+mode() { mkdir -p "$C" && rm -f "$C/aa-ut" "$C/aa-waydroid" "$C/aa-off"; : > "$C/aa-$1"; }
 
 case "${1:-status}" in
     ut)
@@ -66,7 +66,7 @@ case "${1:-status}" in
             echo "Android Auto in the car: Ubuntu Touch applications (app: $(systemctl --user is-active linauto-car))"
         elif systemctl is-active -q felix-aa-wireless; then echo "Android Auto in the car: Waydroid"
         else echo "Android Auto in the car: nobody (felix-aa-mode ut, or waydroid)"; fi
-        if [ -e "$C/aa-off" ]; then m=nobody; elif [ -e "$C/aa-waydroid" ]; then m=Waydroid; else m="Ubuntu Touch"; fi
+        if [ -e "$C/aa-off" ]; then m=nobody; elif [ -e "$C/aa-ut" ]; then m="Ubuntu Touch"; else m=Waydroid; fi
         echo "after a reboot: $m"
         ;;
     *) echo "usage: felix-aa-mode [ut|waydroid|off|status]"; exit 1 ;;

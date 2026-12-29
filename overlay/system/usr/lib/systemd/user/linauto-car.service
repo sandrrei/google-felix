@@ -1,9 +1,8 @@
 [Unit]
 Description=Felix: our Ubuntu Touch applications on the car radio (waits for the car)
 After=pulseaudio.service
-# made by "felix-aa-mode waydroid" and "felix-aa-mode off"
-ConditionPathExists=!%h/.config/felix/aa-waydroid
-ConditionPathExists=!%h/.config/felix/aa-off
+# made by "felix-aa-mode ut"
+ConditionPathExists=%h/.config/felix/aa-ut
 
 [Service]
 # not in this image and not installed: the service is left out, without an error
