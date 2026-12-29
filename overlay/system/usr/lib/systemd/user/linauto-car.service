@@ -1,0 +1,16 @@
+[Unit]
+Description=Felix: our Ubuntu Touch applications on the car radio (waits for the car)
+After=pulseaudio.service
+# made by "felix-aa-mode waydroid" and "felix-aa-mode off"
+ConditionPathExists=!%h/.config/felix/aa-waydroid
+ConditionPathExists=!%h/.config/felix/aa-off
+
+[Service]
+# not in this image and not installed: the service is left out, without an error
+ExecCondition=/usr/libexec/felix/felix-linauto-setup
+ExecStart=/bin/bash %h/linauto-ut/car.sh serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -38,7 +38,7 @@ SECTIONS = [
     ("waydroid", "Android network: address, then name", WD + "ping -c 2 -W 3 1.1.1.1 | tail -2; " + WD + "ping -c 1 -W 3 ubports.com | head -1"),
     ("waydroid", "video and sound decoders", WD + "dumpsys media.player | grep -oE 'hal name: .*decoder' | sort -u"),
     ("waydroid", "Android errors", WD + "logcat -d -b crash,main -t 6000 | grep -E ' [EF] |FATAL'"),
-    ("waydroid", "Android Auto bridge", "sudo journalctl -b --no-pager -o short -u felix-aa-wireless | tail -60"),
+    ("waydroid", "Android Auto bridge", "sudo journalctl -b --no-pager -o short -u felix-aa-wireless -u felix-aa-ut | tail -60"),
 ]
 
 PATTERNS = [

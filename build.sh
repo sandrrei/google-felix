@@ -10,4 +10,6 @@ set -xe
 # dirs 0755, files 0644, executables 0755 (build tools still set prop.halium 0600).
 chmod -R u+rwX,go+rX,go-w overlay ramdisk-overlay ramdisk-recovery-overlay 2>/dev/null || true
 
+[ -n "$SKIP_CHECK" ] || ./check-overlay.sh
+
 ./build/build.sh "$@"

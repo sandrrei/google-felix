@@ -17,3 +17,6 @@ out-release/
 overlay/system/usr/libexec/felix/vowifi/vendor/
 overlay/system/usr/libexec/felix/vowifi/swu_emulator.py
 overlay/system/usr/libexec/felix/vowifi/LICENSE.GPL-3.0
+
+# linauto: programs of another repository, brought by tools/linauto-image/import.py (ubuntu-touch-pixel-fold)
+overlay/system/usr/share/felix/linauto-ut/

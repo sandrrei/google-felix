@@ -14,8 +14,9 @@ Waydroid: back up (checks space first)     | felix-waydroid-backup backup
 Waydroid: restore a backup                | felix-waydroid-backup restore
 Waydroid: pass SMS codes on to Android (on) | mkdir -p ~/.config/felix; echo codes > ~/.config/felix/waydroid-sms; echo on
 Waydroid: pass SMS codes on to Android (off) | mkdir -p ~/.config/felix; echo off > ~/.config/felix/waydroid-sms; echo off
-Car: Ubuntu Touch applications (our app) | /usr/libexec/felix/felix-aa-mode ut
+Car: Ubuntu Touch apps, linauto (default) | /usr/libexec/felix/felix-aa-mode ut
 Car: Android Auto from Waydroid          | /usr/libexec/felix/felix-aa-mode waydroid
+Car: nobody (off)                        | /usr/libexec/felix/felix-aa-mode off
 Car: which one is on                     | /usr/libexec/felix/felix-aa-mode status
 GPS: source and car radio status          | /usr/libexec/felix/felix-gps-source status
 GPS: car radio only (in the car)          | /usr/libexec/felix/felix-gps-source radio

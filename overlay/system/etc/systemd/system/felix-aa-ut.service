@@ -1,0 +1,15 @@
+[Unit]
+Description=Felix: Android Auto bridge to our Ubuntu Touch application (linauto)
+After=bluetooth.service NetworkManager.service felix-bt-helper.service
+# who answers the car: felix-aa-mode. Conditions and not enable/disable, because at every
+# start the phone puts back the links that the image has in /etc/systemd/system
+ConditionPathExists=!/home/phablet/.config/felix/aa-waydroid
+ConditionPathExists=!/home/phablet/.config/felix/aa-off
+
+[Service]
+ExecStart=/usr/libexec/felix/felix-aa-ut
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

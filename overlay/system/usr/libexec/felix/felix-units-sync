@@ -1,0 +1,42 @@
+#!/bin/bash
+# felix: after an update that keeps the data, renews the services from the new image.
+#   sudo felix-units-sync          do it (then restart the phone)
+#   felix-units-sync list          only show
+# /etc/systemd/system is kept in the user's data. The phone adds what is new in the
+# image at every start, but never changes a file that is already there, so old services
+# can point to programs that have moved.
+# Only our own files (felix, linauto). A new service is switched on as in the image; of
+# one that was already there only the text is renewed, on or off stays as the user chose.
+# The old files are kept in /var/lib/felix-units-before.
+R=${FELIX_ROOT:-}; HERE=$R/etc/systemd/system; DO=1; [ "$1" = list ] && DO=
+[ "$(id -u)" = 0 ] || [ -n "$R" ] || [ -z "$DO" ] || { echo "run it with sudo"; exit 1; }
+if [ -n "$FELIX_IMAGE" ]; then I=$FELIX_IMAGE
+elif [ "$(id -u)" != 0 ]; then exec sudo "$0" "$@"
+else
+    # the image's own file system, without what is mounted over it
+    I=$(mktemp -d /run/felix-image.XXXX) && mount --bind / "$I" || exit 1
+    trap 'umount "$I" && rmdir "$I"' EXIT
+fi
+S=$I/etc/systemd/system; B=$R/var/lib/felix-units-before
+[ -d "$S" ] || { echo "not found: $S"; exit 1; }
+n=0
+while read -r f; do
+    t=$HERE/$f
+    if [ -f "$t" ] && cmp -s "$S/$f" "$t"; then continue; fi
+    n=$((n + 1))
+    if [ -e "$t" ]; then echo "renewed: $f"; else echo "new:     $f"; fi
+    new=; [ -e "$t" ] || new=1
+    if [ -n "$DO" ]; then
+        [ -n "$new" ] || { mkdir -p "$B/$(dirname "$f")" && cp -p "$t" "$B/$f"; } || exit 1
+        mkdir -p "$(dirname "$t")" && install -m 644 "$S/$f" "$t" || exit 1
+    fi
+    case $f in */*) continue ;; esac
+    [ -n "$new" ] || continue
+    for l in "$S"/*.wants/"$f"; do
+        [ -L "$l" ] || continue
+        d=$(basename "$(dirname "$l")"); echo "  on:    $d/$f"
+        [ -z "$DO" ] || { mkdir -p "$HERE/$d" && ln -sfn "$(readlink "$l")" "$HERE/$d/$f"; }
+    done
+done < <(cd "$S" && find . -type f \( -name '*felix*' -o -path '*/*felix*.d/*' -o -name 'linauto*' \) | sed 's|^\./||' | sort)
+[ -z "$DO" ] || [ $n = 0 ] || [ -n "$R" ] || systemctl daemon-reload
+[ $n = 0 ] && echo "services: the same as in the image" || { [ -n "$DO" ] && echo "$n changed. Restart the phone." || echo "$n would change"; }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Felix: VoLTE switch of System Settings > Cellular
+
+[Path]
+PathModified=/home/phablet/.config/felix/volte-settings.conf
+Unit=felix-volte-settings.service
+
+[Install]
+WantedBy=multi-user.target

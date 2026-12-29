@@ -4,6 +4,7 @@
 #   felix-volte            show the state
 #   felix-volte on         register to the operator's IMS, also after a reboot
 #   felix-volte off        back to normal calls (2G/3G), also after a reboot
+#   felix-volte from-settings   apply the switch of System Settings > Cellular
 #   felix-volte log        messages of the extension (no numbers in them)
 #   felix-volte apply      make the switch file from the saved choice (ofono.service runs it)
 #
@@ -16,11 +17,25 @@ set -u
 ROOT=${FELIX_ROOT:-}
 CONF=$ROOT/home/phablet/.config/felix/volte
 FLAG=$ROOT/run/felix/volte
+SETTINGS=$ROOT/home/phablet/.config/felix/volte-settings.conf    # written by System Settings too
 MODEM=${FELIX_MODEM:-/ril_0}
 
 ims() { gdbus call --system --timeout "${T:-10}" --dest org.ofono --object-path "$MODEM" --method "org.ofono.IpMultimediaSystem.$@" 2>&1; }
 registered() { ims GetProperties | grep -q "'Registered': <true>"; }
 need_root() { [ "$(id -u)" = 0 ] || [ -n "$ROOT" ] || { echo "felix-volte: run it with sudo"; exit 1; }; }
+
+chosen() { grep -q '^on=true' "$SETTINGS" 2>/dev/null; }
+is_on() { [ "$(cat "$CONF" 2>/dev/null)" = on ]; }
+# keeps the switch in System Settings in step; writes only a change (no loop)
+mirror() {
+    if is_on; then v=true; else v=false; fi
+    if chosen; then c=true; else c=false; fi
+    [ "$v" = "$c" ] && [ -f "$SETTINGS" ] && return 0
+    mkdir -p "$(dirname "$SETTINGS")"
+    printf '[General]\non=%s\n' "$v" > "$SETTINGS.new"
+    chown phablet:phablet "$(dirname "$SETTINGS")" "$SETTINGS.new" 2>/dev/null
+    mv -f "$SETTINGS.new" "$SETTINGS"
+}
 
 save() {
     mkdir -p "$(dirname "$CONF")"
@@ -31,10 +46,21 @@ save() {
 
 apply() {
     mkdir -p "$(dirname "$FLAG")"
-    if [ "$(cat "$CONF" 2>/dev/null)" = on ]; then
+    if is_on; then
         : > "$FLAG" && chmod 644 "$FLAG"
     else
         rm -f "$FLAG"
+    fi
+    mirror
+}
+
+switch() {      # on|off
+    save "$1"; apply
+    if [ "$1" = on ]; then
+        ims SetProperty Registration "<'auto'>" > /dev/null
+        T=60 ims Register > /dev/null
+    else
+        ims SetProperty Registration "<'disabled'>" > /dev/null
     fi
 }
 
@@ -54,9 +80,7 @@ case ${1:-status} in
         need_root
         echo "VoLTE is experimental and was tested with one operator only (MEO, Portugal)."
         echo "If calls fail, switch it off again. Emergency numbers take the normal path."
-        save on; apply
-        ims SetProperty Registration "<'auto'>" > /dev/null
-        T=60 ims Register > /dev/null
+        switch on
         n=0
         while [ $n -lt "${FELIX_WAIT:-30}" ]; do registered && break; sleep 1; n=$((n + 1)); done
         status
@@ -64,12 +88,21 @@ case ${1:-status} in
         ;;
     off)
         need_root
-        save off; apply
-        ims SetProperty Registration "<'disabled'>" > /dev/null
+        switch off
         sleep "${FELIX_WAIT:-2}"
         status
         ;;
+    from-settings)
+        need_root
+        mirror() { :; }                 # the switch may move again meanwhile: not written back
+        n=0
+        while [ $n -lt 5 ]; do
+            if chosen && ! is_on; then switch on
+            elif ! chosen && is_on; then switch off
+            else break; fi
+            n=$((n + 1)); sleep 1
+        done ;;
     log) sudo journalctl -b -u ofono -o short --no-pager | grep -v ofonod-wrapper | grep -E "shannon|extension plugin|ended with" | tail -40 ;;
     apply) need_root; apply ;;
-    *) sed -n '2,9p' "$0"; exit 1 ;;
+    *) sed -n '2,10p' "$0"; exit 1 ;;
 esac

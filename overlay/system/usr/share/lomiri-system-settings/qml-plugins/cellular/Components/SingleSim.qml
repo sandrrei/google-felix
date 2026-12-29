@@ -116,6 +116,7 @@ Column {
             Qt.resolvedUrl("../PageCarrierAndApn.qml"), { sim: sim })
     }
 
+    Loader { source: "FelixVolte.qml"; anchors { left: parent.left; right: parent.right } }
     Loader { source: "FelixWifiCalling.qml"; anchors { left: parent.left; right: parent.right } }
 
     RadioSingleSim {

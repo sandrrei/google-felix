@@ -1,0 +1,24 @@
+#!/bin/bash
+# felix: puts linauto (Ubuntu Touch applications on the car radio) of this image into
+# ~/linauto-ut, where it writes its settings. Runs as phablet before linauto-car.
+#   exit 0  ~/linauto-ut is ready       exit 1  not in this image and not installed
+# A folder installed by hand (no .from-image) is never touched. Of ours, a new image
+# replaces the programs and keeps menu.txt, stations.txt, sizes.js and all settings.
+SRC=${LINAUTO_SRC:-/usr/share/felix/linauto-ut}
+APP=${LINAUTO_DIR:-$HOME/linauto-ut}
+MARK=$APP/.from-image
+[ -f "$APP/car.sh" ] && [ ! -e "$MARK" ] && exit 0
+if [ ! -f "$SRC/VERSION" ]; then [ -f "$APP/car.sh" ]; exit; fi
+[ -f "$APP/car.sh" ] && cmp -s "$SRC/VERSION" "$MARK" && exit 0
+mkdir -p "$APP" || exit 1
+: > "$MARK"                       # ours from now on, also if the copy is interrupted
+cd "$SRC" || exit 1
+find . -type d -exec mkdir -p "$APP/{}" \; || exit 1
+find . -type f ! -name VERSION | while read -r f; do
+    case $f in ./menu.txt|./stations.txt|./sizes.js) [ -e "$APP/$f" ] && continue ;; esac
+    # a rename: also works while the old program runs
+    cp "$f" "$APP/$f.new" && chmod u+w "$APP/$f.new" && mv -f "$APP/$f.new" "$APP/$f" || exit 1
+done || { echo "felix-linauto-setup: copy failed (free space?)"; exit 1; }
+rm -f "$APP/run/gl-ok"
+cp VERSION "$MARK"
+echo "felix-linauto-setup: linauto $(head -1 VERSION) is in $APP"

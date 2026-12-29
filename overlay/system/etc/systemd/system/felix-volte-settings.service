@@ -1,0 +1,6 @@
+[Unit]
+Description=Felix: apply the VoLTE switch of System Settings
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/felix/felix-volte from-settings
