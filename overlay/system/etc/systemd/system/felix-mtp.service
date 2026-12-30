@@ -1,0 +1,14 @@
+[Unit]
+Description=Felix MTP over FunctionFS (uMTP-Responder)
+# Started and stopped by usb-moded: /etc/usb-moded/run/mtp-felix.ini and mtp_adb-felix.ini
+Wants=felix-mtp-lock.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/libexec/felix/felix-mtp prepare
+ExecStart=/usr/libexec/felix/umtprd -conf /run/felix-mtp/umtprd.conf
+# usb-moded may only connect the gadget once the endpoints exist.
+ExecStartPost=/usr/libexec/felix/felix-mtp wait
+ExecStopPost=/usr/libexec/felix/felix-mtp clean
+TimeoutStartSec=15
+TimeoutStopSec=5

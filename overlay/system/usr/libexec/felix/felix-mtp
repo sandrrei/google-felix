@@ -1,0 +1,59 @@
+#!/bin/sh
+# felix: helper of felix-mtp.service (prepare | wait | clean).
+# The GKI kernel has no f_mtp, so MTP runs over FunctionFS with uMTP-Responder.
+G=${G:-/sys/kernel/config/usb_gadget/g1}
+FFS=${FFS:-/dev/usb-ffs/mtp}
+RUN=${RUN:-/run/felix-mtp}
+HOMEDIR=${HOMEDIR:-/home/phablet}
+
+case "$1" in
+prepare)
+    umount "$FFS" 2>/dev/null
+    mkdir -p "$RUN" "$FFS" "$G/functions/ffs.mtp" || exit 1
+    mount -t functionfs mtp "$FFS" || exit 1
+    U=$(id -u phablet) && N=$(id -g phablet) || exit 1
+    {
+        # "locked": hidden until felix-mtp-lock says that the screen is unlocked
+        for d in Documents Downloads Music Pictures Videos; do
+            [ -d "$HOMEDIR/$d" ] && echo "storage \"$HOMEDIR/$d\" \"$d\" \"rw,locked,uid=$U,gid=$N\""
+        done
+        cat <<CONF
+loop_on_disconnect 0
+wait 1
+show_hidden_files 0
+umask 022
+manufacturer "Google"
+product "Pixel Fold"
+serial "felix"
+firmware_version "Ubuntu Touch"
+mtp_extensions "microsoft.com: 1.0; android.com: 1.0;"
+interface "MTP"
+perceived_device_type 0x3
+usb_class 0x6
+usb_subclass 0x1
+usb_protocol 0x1
+usb_functionfs_mode 0x1
+usb_dev_path "$FFS/ep0"
+usb_epin_path "$FFS/ep1"
+usb_epout_path "$FFS/ep2"
+usb_epint_path "$FFS/ep3"
+usb_max_packet_size 0x200
+usb_max_rd_buffer_size 0x10000
+usb_max_wr_buffer_size 0x10000
+CONF
+    } > "$RUN/umtprd.conf"
+    ;;
+wait)
+    i=0
+    while [ ! -e "$FFS/ep3" ]; do
+        i=$((i + 1)); [ $i -gt 50 ] && { echo "felix-mtp: no endpoints"; exit 1; }
+        sleep 0.1
+    done
+    ;;
+clean)
+    umount "$FFS" 2>/dev/null || umount -l "$FFS" 2>/dev/null
+    rm -rf "$RUN"
+    ;;
+*) echo "usage: $0 prepare|wait|clean"; exit 2 ;;
+esac
+exit 0

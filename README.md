@@ -41,7 +41,8 @@ felix-specific values:
 ## felix-specific changes
 
 - `kernel/felix-halium.config`: RNDIS USB gadget, needed by usb-moded and the initrd telnet.
-- `overlay/system/etc/usb-moded/90-device-specific-config.ini`: default to `developer_mode` (GKI has no `f_mtp`).
+- `overlay/system/etc/usb-moded/90-device-specific-config.ini`: default to `developer_mode` until a USB mode is chosen in the settings.
+- MTP (files over the USB cable): the GKI has no `f_mtp`, so it runs over FunctionFS with uMTP-Responder ([source and patch](https://github.com/sandrrei/ubuntu-touch-pixel-fold/tree/main/tools/felix-mtp)): `usr/libexec/felix/umtprd`, `felix-mtp.service` (started by usb-moded, `etc/usb-moded/run/*-felix.ini`) and `felix-mtp-lock.service`, which hides the files while the screen is locked. The stock `mtp-server-usb-moded-watcher` is masked.
 - `overlay/system/etc/udev/rules.d/99-felix-touch.rules`: inner touch (`fst2`) rotation.
 - `overlay/system/etc/systemd/logind.conf.d/50-felix.conf`: power key and fold (lid) are left to the session.
 - Two built-in panels, one at a time:
