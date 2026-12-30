@@ -39,6 +39,9 @@ Battery: failed suspends (count)          | cat /sys/power/suspend_stats/success
 Battery: health, cycles, charge limit     | sudo /usr/libexec/felix/felix-charge-limit status
 Battery: stop charging at 80 % (on)       | sudo /usr/libexec/felix/felix-charge-limit 80
 Battery: charge to 100 % (limit off)      | sudo /usr/libexec/felix/felix-charge-limit off
+Battery: test what uses it, 28 min (start) | sudo felix-battery-test start
+Battery: test, how far it is              | felix-battery-test status
+Battery: test, result                     | felix-battery-test result
 Screen: double tap to wake (state)        | /usr/libexec/felix/felix-double-tap status
 Screen: double tap to wake (on)           | sudo /usr/libexec/felix/felix-double-tap on
 Screen: double tap to wake (off)          | sudo /usr/libexec/felix/felix-double-tap off

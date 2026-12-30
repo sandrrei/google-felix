@@ -1,0 +1,148 @@
+#!/usr/bin/python3
+"""felix: what uses the battery with the screen off? Three measurements in a row.
+
+  sudo felix-battery-test start [minutes]   about 8 minutes each, 28 in all
+  felix-battery-test status                 how far it is
+  sudo felix-battery-test stop              give up, everything is put back
+  felix-battery-test result                 the last result (~/battery-test.txt)
+
+1 as the phone is now, 2 double tap to wake off, 3 Waydroid stopped (double tap as before).
+Cable out, screen off, phone lying still. Waydroid stays stopped at the end.
+"""
+import os, pwd, signal, subprocess, sys, time
+
+ROOT = os.environ.get("FELIX_ROOT", "")
+USER = os.environ.get("FELIX_USER", "phablet")
+UNIT = "felix-battery-test"
+RUN = ROOT + "/run/felix-battery-test"
+SWITCH = ROOT + "/run/felix/double-tap-to-wake"
+BAT = ROOT + "/sys/class/power_supply/battery/"
+GRACE, SETTLE = 40, 60
+
+
+def home(): return ROOT + pwd.getpwnam(USER).pw_dir
+def out(): return home() + "/battery-test.txt"
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f: return f.read().strip()
+    except OSError: return default
+
+
+def number(path):
+    try: return int(read(path, "0"))
+    except ValueError: return 0
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f: f.write(text + "\n")
+
+
+def cable(): return read(ROOT + "/sys/class/power_supply/usb/online") == "1"
+
+
+def as_user(*cmd):
+    u = pwd.getpwnam(USER)
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": u.pw_dir, "XDG_RUNTIME_DIR": "/run/user/%d" % u.pw_uid,
+           "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/%d/bus" % u.pw_uid}
+    ids = {} if os.geteuid() == u.pw_uid else {"user": u.pw_uid, "group": u.pw_gid, "extra_groups": os.getgrouplist(USER, u.pw_gid)}
+    try: return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=90, **ids).stdout
+    except (OSError, subprocess.SubprocessError) as e: return "error: %s" % e
+
+
+def waydroid_running(): return any("RUNNING" in l or "FROZEN" in l for l in as_user("waydroid", "status").splitlines() if l.startswith(("Session", "Container")))
+
+
+def snap():
+    s = {"time": time.clock_gettime(time.CLOCK_BOOTTIME), "awake": time.monotonic(),     # monotonic stands still in suspend
+         "suspends": number(ROOT + "/sys/power/suspend_stats/success"), "fails": number(ROOT + "/sys/power/suspend_stats/fail"),
+         "charge": number(BAT + "charge_counter"), "percent": number(BAT + "capacity"), "wake": {}}
+    d = ROOT + "/sys/class/wakeup"
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        name = read("%s/%s/name" % (d, n))
+        # the numbers in these names change: "epolld14:UsfTransport" -> "UsfTransport"
+        if name.startswith("epoll") and ":" in name: name = name.split(":", 1)[1]
+        if name: s["wake"][name] = s["wake"].get(name, 0) + number("%s/%s/event_count" % (d, n))
+    return s
+
+
+def wait(seconds):
+    """By the clock that goes on in suspend."""
+    end = time.clock_gettime(time.CLOCK_BOOTTIME) + seconds
+    while time.clock_gettime(time.CLOCK_BOOTTIME) < end:
+        if cable(): raise RuntimeError("the cable was plugged in")
+        time.sleep(1)
+
+
+def measure(name, seconds):
+    a = snap(); wait(seconds); b = snap()
+    t = b["time"] - a["time"]; m = t / 60
+    per = lambda k: (b[k] - a[k]) / m
+    wake = sorted(((n - a["wake"].get(k, 0)) / m, k) for k, n in b["wake"].items())
+    return {"name": name, "min": m, "awake": 100 * (b["awake"] - a["awake"]) / t, "wakes": per("suspends"), "fails": b["fails"] - a["fails"],
+            "ma": (a["charge"] - b["charge"]) / 1000 / (t / 3600), "percent": "%d->%d" % (a["percent"], b["percent"]),
+            "top": [(r, k) for r, k in reversed(wake) if r >= 0.5][:14]}
+
+
+def report(rows, note):
+    l = ["felix-battery-test, " + time.strftime("%F %T"), ""]
+    l.append("%-34s %6s %8s %8s %7s %7s" % ("", "min", "mA", "wakes/m", "awake", "%"))
+    for r in rows: l.append("%-34s %6.1f %8.0f %8.1f %6.0f%% %7s" % (r["name"], r["min"], r["ma"], r["wakes"], r["awake"], r["percent"]))
+    l += ["", "mA: from the battery's charge counter, rough over a few minutes. awake: part of the time not asleep."]
+    if note: l.append("NOTE: " + note)
+    for r in rows:
+        l += ["", "== %s (failed suspends: %d), events per minute" % (r["name"], r["fails"])]
+        l += ["%8.1f  %s" % x for x in r["top"]]
+    with open(out(), "w") as f: f.write("\n".join(l) + "\n")
+    u = pwd.getpwnam(USER)
+    if os.geteuid() == 0: os.chown(out(), u.pw_uid, u.pw_gid)
+
+
+def loop(minutes):
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    rows, notes, tap = [], [], read(SWITCH, "0")
+    state = lambda t: write(RUN, t)
+    try:
+        state("waiting for the screen to go off"); wait(GRACE)
+        state("1 of 3: as it is now"); rows.append(measure("1 as it is now", minutes * 60))
+        if tap == "1":
+            write(SWITCH, "0"); state("2 of 3: double tap off"); wait(SETTLE)
+            rows.append(measure("2 double tap to wake off", minutes * 60)); write(SWITCH, tap)
+        else: notes.append("double tap to wake was off already, 2 left out")
+        if waydroid_running():
+            state("3 of 3: Waydroid stopped"); as_user("waydroid", "session", "stop"); wait(SETTLE)
+            rows.append(measure("3 Waydroid stopped", minutes * 60)); notes.append("Waydroid is stopped now: open it again")
+        else: notes.append("Waydroid was not running, 3 left out")
+    except RuntimeError as e: notes.append("ended early: %s" % e)
+    except SystemExit: notes.append("stopped by hand")
+    finally:
+        if tap == "1": write(SWITCH, "1")
+        report(rows, "; ".join(notes))
+        try: os.unlink(RUN)
+        except OSError: pass
+
+
+def main():
+    c = sys.argv[1] if len(sys.argv) > 1 else ""
+    if c in ("start", "stop", "loop") and os.geteuid() != 0: sys.exit("run it with sudo")
+    if c == "start":
+        try: minutes = float(sys.argv[2]) if len(sys.argv) > 2 else 8
+        except ValueError: sys.exit(__doc__)
+        if not 2 <= minutes <= 60: sys.exit("minutes: 2 to 60")
+        if cable(): sys.exit("Take the cable out first: with it the phone does not sleep.")
+        if subprocess.run(["systemctl", "-q", "is-active", UNIT]).returncode == 0: sys.exit("It is running already: " + read(RUN))
+        subprocess.run(["systemctl", "reset-failed", UNIT], stderr=subprocess.DEVNULL)
+        r = subprocess.run(["systemd-run", "--quiet", "--unit=" + UNIT, sys.executable, os.path.abspath(__file__), "loop", str(minutes)])
+        if r.returncode: sys.exit("could not start")
+        print("Started. Now switch the screen OFF and leave the phone alone until " +
+              time.strftime("%H:%M", time.localtime(time.time() + 3 * minutes * 60 + 180)) + ".\nNo cable, no SSH. Waydroid will be stopped for the last part.")
+    elif c == "stop": subprocess.run(["systemctl", "stop", UNIT]); print("stopped")
+    elif c == "status": print(read(RUN, "not running"))
+    elif c == "result": print(read(out(), "no result yet"))
+    elif c == "loop": loop(float(sys.argv[2]))
+    else: sys.exit(__doc__)
+
+
+if __name__ == "__main__": main()
