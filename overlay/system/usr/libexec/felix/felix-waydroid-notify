@@ -24,7 +24,11 @@
 #   apps=pkg1,pkg2      extra chat apps (packages) to keep in the menu
 #   sound=0|1           Postal sound (default 0: the Android app plays its own)
 #   vibrate=0|1         vibrate (default 1)
-import json, os, subprocess, sys
+#
+# Android inside Waydroid has no vibrator. While a call of an Android app rings
+# this service vibrates through Postal too (without a card: nothing is left in
+# the menu), as set for phone calls in System Settings > Sound.
+import json, os, subprocess, sys, time
 
 import dbus
 import dbus.mainloop.glib
@@ -50,6 +54,13 @@ CHAT_APPS = {
     # "Waydroid messages", whose entry opens Waydroid, where the prompt waits.
     "com.google.android.gms",
 }
+
+CALL_PATTERN = [800, 400, 800]  # on, off, on (ms)
+CALL_EVERY = 3                  # seconds between two patterns
+CALL_SECONDS = 75               # as in Waydroid's notification_manager.py
+# notification_manager.py keeps this file fresh while a call is in progress
+CALL_FLAG = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "felix-android-call")
+SOUND = "com.lomiri.touch.AccountsService.Sound"
 
 
 def log(msg):
@@ -140,6 +151,28 @@ class UserMetric:
             self.dataset = None
 
 
+def call_vibration_wanted():
+    """The phone's own settings for calls. Yes when they cannot be read."""
+    try:
+        user = dbus.SystemBus().get_object("org.freedesktop.Accounts",
+                                           "/org/freedesktop/Accounts/User%d" % os.getuid(),
+                                           introspect=False)
+        def get(name):
+            return bool(user.Get(SOUND, name, timeout=3,
+                                 dbus_interface="org.freedesktop.DBus.Properties"))
+        return get("IncomingCallVibrateSilentMode" if get("SilentMode") else "IncomingCallVibrate")
+    except dbus.DBusException as e:
+        log("call vibration settings unknown: %s" % e)
+        return True
+
+
+def call_in_progress():
+    try:
+        return time.time() - os.stat(CALL_FLAG).st_mtime < 3
+    except OSError:
+        return False
+
+
 class Bridge:
     def __init__(self):
         self.bus = dbus.SessionBus()
@@ -149,6 +182,9 @@ class Bridge:
         self.pending = {}   # (sender, serial) -> notification fields
         self.posted = {}    # notification id -> (postal app, tag)
         self.waydroid = set()  # bus names that sent Waydroid notifications
+        self.ringing = None    # notification id of the ringing call
+        self.ring_timer = None
+        self.ring_end = 0.0
 
         owner = self.bus.get_name_owner(NOTIF)
         self.bus.add_signal_receiver(self.owner_changed, "NameOwnerChanged",
@@ -158,6 +194,8 @@ class Bridge:
             "type='method_call',interface='%s',member='Notify'" % NOTIF,
             "type='method_call',interface='%s',member='CloseNotification'" % NOTIF,
             "type='method_return',sender='%s'" % owner,
+            "type='signal',sender='%s',interface='%s',member='ActionInvoked'" % (owner, NOTIF),
+            "type='signal',sender='%s',interface='%s',member='NotificationClosed'" % (owner, NOTIF),
         ]
         self.mon.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus",
                                "org.freedesktop.DBus.Monitoring", "BecomeMonitor",
@@ -178,13 +216,20 @@ class Bridge:
                     self.on_notify(msg)
                 elif msg.get_member() == "CloseNotification":
                     if msg.get_sender() in self.waydroid:
-                        self.clear(int(msg.get_args_list()[0]))
+                        nid = int(msg.get_args_list()[0])
+                        self.ring_stop(nid)
+                        self.clear(nid)
             elif t == 2:  # method return
                 info = self.pending.pop((msg.get_destination(), msg.get_reply_serial()), None)
                 if info is not None:
                     args = msg.get_args_list()
                     if args and int(args[0]) != 0:
-                        self.post(int(args[0]), info)
+                        if info == "call":
+                            self.ring_start(int(args[0]))
+                        else:
+                            self.post(int(args[0]), info)
+            elif t == 4 and msg.get_member() in ("ActionInvoked", "NotificationClosed"):
+                self.ring_stop(int(msg.get_args_list()[0]))    # a button, or gone
         except Exception as e:
             log("error: %s" % e)
 
@@ -196,8 +241,12 @@ class Bridge:
         if not entry.startswith("waydroid."):
             return
         self.waydroid.add(msg.get_sender())
-        if str(args[6].get("category", "")).startswith("call."):
-            return    # a call is not a message (a missed call is kept)
+        category = str(args[6].get("category", ""))
+        if category.startswith("call."):
+            # a call is not a message (a missed call is kept)
+            if category == "call.incoming" and self.vibrate:
+                self.pending[(msg.get_sender(), msg.get_serial())] = "call"
+            return
         pkg = entry[len("waydroid."):]
         app_name, summary, body = str(args[0]), str(args[3]), str(args[4])
         if pkg not in self.apps:
@@ -217,6 +266,43 @@ class Bridge:
         if len(self.pending) > 50:
             self.pending.clear()
         self.pending[(msg.get_sender(), msg.get_serial())] = (pkg, app_name, summary, body, info_named)
+
+    def ring_start(self, nid):
+        if self.ringing == nid:
+            return    # the same call, updated
+        self.ring_stop(self.ringing)
+        if not call_vibration_wanted():
+            log("call: vibration is off in the phone's settings")
+            return
+        allow_in_settings(GENERIC)
+        self.ringing, self.ring_end = nid, time.monotonic() + CALL_SECONDS
+        log("call: vibrating")
+        if self.ring_tick():
+            self.ring_timer = GLib.timeout_add_seconds(CALL_EVERY, self.ring_tick)
+
+    def ring_tick(self):
+        if self.ringing is None:
+            return False
+        if time.monotonic() > self.ring_end or call_in_progress():
+            self.ring_timer = None    # GLib drops it: we return False
+            self.ring_stop(self.ringing)
+            return False
+        note = {"vibrate": {"pattern": CALL_PATTERN}}
+        # not under the app's own name: Postal is quiet for the app in front
+        self.postal.Post("_" + GENERIC, json.dumps({"notification": note}),
+                         dbus_interface="com.lomiri.Postal",
+                         reply_handler=lambda *a: None,
+                         error_handler=lambda e: log("call vibration: %s" % e))
+        return True
+
+    def ring_stop(self, nid):
+        if nid is None or self.ringing != nid:
+            return
+        self.ringing = None
+        if self.ring_timer:
+            GLib.source_remove(self.ring_timer)
+            self.ring_timer = None
+        log("call: vibration over")
 
     def post(self, nid, info):
         pkg, app_name, summary, body, named = info
